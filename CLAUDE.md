@@ -38,6 +38,14 @@ Agustín's own Zwift replacement (vanilla JS web app on GitHub Pages). Private d
 - Never write to a friend's repo from a Claude session.
 - Never push while Agustín is riding. Ask before pushing ride or Bluetooth code. If add_repo (push) is refused, work on a read-only clone and retry after he says push.
 
+## Backend (server/, branch `launch` until the cutover)
+- Worker `rodillo-api` (rodillo-api.zrf7ypndrs.workers.dev): the app as static assets (stamped copy from server/tools/site.mjs, never committed), Google sign-in, invites, /admin, the data API. Work on `launch` only; main stays untouched until the cutover. Deploys only by .github/workflows/server.yml on pushes to `launch`.
+- Before asking to push: `npm run check` here and `cd server && npm run typecheck && npm test`. Same code rules as js/; API shapes in server/src/types.js; Worker tests go in server/test/worker.mjs only (a second file would build `.site` twice at once). Migrations: numbered, never edit an applied one.
+- `"user".role` ('admin' | 'rider') is read from D1 on every admin request; only a migration or the D1 console changes it.
+- /api writes are same-origin JSON POSTs through `refuseRequest()`, refused before the session check; reads are GET.
+- Data API (server/API.md): every D1 query carries the session's user id and every R2 key starts with it (another rider's id is 404); shapes stay the rodillo-data files' shapes; ride saves are idempotent by id; versioned docs answer 409 to a stale version. Summaries come from js/stats.js and js/zones.js on the server: keep them pure (no DOM).
+- Free plan only: 10 ms CPU and under 50 D1 queries per request (server/test/worker.mjs measures both), no KV. Change server/src/limits.js only with new numbers from that test.
+
 ## Index (feature area: code, project doc)
 - Today, Calendar, overview, home nav: js/today.js, js/app.js (`setTab`); `claude/rodillo-home-redesign.md` (current state section), `claude/rodillo-ux-roadmap.md`.
 - Look (tokens, glow rule, phone vs desktop): css/app.css; `claude/rodillo-premium-look.md` (last section).
@@ -64,3 +72,4 @@ Agustín's own Zwift replacement (vanilla JS web app on GitHub Pages). Private d
 - Ride history import: js/importer.js, js/settings.js; `claude/rodillo-history-import.md`.
 - Workout builder and Mine: js/builder.js, js/mine.js; `claude/rodillo-workout-builder.md`.
 - Daily coach (load + compliance, no WHOOP since Nov 28): `tools/daily.mjs`, rodillo-data `coach/DAILY.md`; shown by js/today.js (`heroCoach`, `coachCardHtml`). WHOOP is paused, not removed: whoop.html and the rodillo-data workflow stay for a return; `claude/rodillo-status.md` (WHOOP).
+- Backend (Worker, sign-in, invites, admin, data API): server/; server/README.md, server/API.md, `claude/rodillo-public-launch.md`.
