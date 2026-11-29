@@ -41,7 +41,8 @@ export function routeOf(method, path) {
   else if (path === '/api/rides/save') r = { op: 'save', kind: 'write' };
   else if (path === '/api/rides/delete') r = { op: 'delete', kind: 'write' };
   else if (path.startsWith('/api/rides/')) {
-    const id = decodeURIComponent(path.slice('/api/rides/'.length));
+    let id = '';
+    try { id = decodeURIComponent(path.slice('/api/rides/'.length)); } catch { /* a broken %-escape: no such ride */ }
     if (!RIDE_ID.test(id)) return { status: 404, error: 'not_found' };
     r = { op: 'ride', kind: 'read', id };
   } else if (DOC_PATHS[path]) r = method === 'POST' ? { op: 'putDoc', kind: 'write', name: DOC_PATHS[path] } : { op: 'getDoc', kind: 'read', name: DOC_PATHS[path] };

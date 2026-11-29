@@ -221,7 +221,7 @@ test('routeOf: every data path, reads GET only, unknown paths and bad ride ids 4
   }
   assert.deepEqual(routeOf('POST', '/api/rides'), { status: 405, error: 'get_only' });
   assert.deepEqual(routeOf('PUT', '/api/plan'), { status: 405, error: 'get_only' });
-  for (const p of ['/api/rides/..%2Fx', '/api/rides/abc', '/api/settings', '/api/plans']) assert.deepEqual(routeOf('GET', p), { status: 404, error: 'not_found' }, p);
+  for (const p of ['/api/rides/..%2Fx', '/api/rides/abc', '/api/rides/%E0%A4%A', '/api/rides/', '/api/settings', '/api/plans']) assert.deepEqual(routeOf('GET', p), { status: 404, error: 'not_found' }, p);
   assert.equal(rideKey('u1', '2026-11-10T1832'), 'u1/rides/2026-11-10T1832.json');
   for (const id of ['2026-11-10T1832', '2026-11-10T1832-2', '2026-11-10T1832_garmin']) assert.ok(RIDE_ID.test(id), id);
   for (const id of ['2026-11-10', '../2026-11-10T1832', '2026-11-10T1832/x', '2026-11-10T1832.json']) assert.ok(!RIDE_ID.test(id), id);
