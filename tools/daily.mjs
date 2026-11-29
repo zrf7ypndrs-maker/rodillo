@@ -2,8 +2,9 @@
 // Validate after edits: node tools/daily.mjs <path-to-rodillo-data> --check
 //
 // Prints everything the morning coach run needs to decide whether to keep, scale or
-// swap today's session: WHOOP today vs personal baselines, ride load,
-// and the plan for the next 7 days with each workout's duration, TSS and intensity.
+// swap today's session: ride load (form, how fast fatigue is building), interval compliance
+// by session type, plan vs done, and the plan for the next 7 days with each workout's
+// duration, TSS and intensity. WHOOP left the coach on Nov 28, 2026 (Agustín quit WHOOP).
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSeries, formLabel } from '../js/stats.js';
@@ -19,7 +20,6 @@ const today = argDate || austinToday();
 const readJson = (p, fallback = null) => (fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : fallback);
 const addDays = (key, n) => { const d = new Date(key + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dow = (key) => new Date(key + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
-const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
 const r1 = (x) => (x == null ? '-' : Math.round(x * 10) / 10);
 
 // ---- library: public workouts, overridden/extended by coach/workouts.json
@@ -76,29 +76,12 @@ if (check) {
 
 console.log(`# Coach brief for ${dow(today)} ${today} (Austin)\n`);
 
-// ---- WHOOP
-const whoop = readJson(path.join(dir, 'whoop', 'daily.json'), { days: {} }).days;
-const t = whoop[today];
-const prev = (n, field) => { const out = []; for (let i = 1; i <= n; i++) { const v = whoop[addDays(today, -i)]?.[field]; if (v != null) out.push(v); } return out; };
-if (!t || t.recovery == null) {
-  console.log(`WHOOP: today NOT SCORED yet (latest day on file: ${Object.keys(whoop).sort().at(-1) || 'none'}).`);
-} else {
-  const hrv7 = avg(prev(7, 'hrv')), hrv60 = avg(prev(60, 'hrv')), rhr60 = avg(prev(60, 'rhr')), sleep7 = avg(prev(7, 'sleepHours'));
-  const zone = t.recovery >= 67 ? 'GREEN' : t.recovery >= 34 ? 'YELLOW' : 'RED';
-  console.log(`WHOOP today: recovery ${t.recovery}% (${zone})${t.calibrating ? ' [calibrating]' : ''}`);
-  console.log(`  HRV ${r1(t.hrv)} ms  (7d avg ${r1(hrv7)}, 60d avg ${r1(hrv60)}, today vs 60d ${hrv60 ? Math.round((t.hrv / hrv60 - 1) * 100) : '-'}%)`);
-  console.log(`  RHR ${t.rhr ?? '-'}  (60d avg ${r1(rhr60)}, ${rhr60 && t.rhr ? (t.rhr - rhr60 >= 0 ? '+' : '') + r1(t.rhr - rhr60) : '-'} bpm)`);
-  console.log(`  Sleep ${t.sleepHours ?? '-'} h, performance ${t.sleepPerf ?? '-'}%  (7d avg ${r1(sleep7)} h)  resp ${t.respRate ?? '-'}  skin temp ${t.skinTemp ?? '-'}`);
-}
-const recRun = []; for (let i = 1; i <= 3; i++) { const v = whoop[addDays(today, -i)]?.recovery; recRun.push(v ?? '-'); }
-console.log(`  Recovery previous 3 days (newest first): ${recRun.join(', ')}`);
-
 // ---- Ride load
 const rides = (readJson(path.join(dir, 'index.json'), { rides: [] }).rides || []).filter((r) => r.source !== 'demo');
 if (rides.length) {
   const s = loadSeries(rides, new Date(today + 'T12:00:00')).at(-1);
-  console.log(`\nRide load (${rides.length} rides on file, ${rides.filter((r) => r.tags?.includes("imported")).length} imported from Strava/Garmin): CTL ${s.ctl}  ATL ${s.atl}  TSB ${s.tsb} (${formLabel(s.tsb)})`);
-} else console.log('\nRide load: no rides on file yet.');
+  console.log(`Ride load (${rides.length} rides on file, ${rides.filter((r) => r.tags?.includes("imported")).length} imported from Strava/Garmin): CTL ${s.ctl}  ATL ${s.atl}  TSB ${s.tsb} (${formLabel(s.tsb)})`);
+} else console.log('Ride load: no rides on file yet.');
 console.log('Rides last 10 days:');
 const since = addDays(today, -10);
 const recent = rides.filter((r) => r.id.slice(0, 10) >= since && r.id.slice(0, 10) <= today);
@@ -114,6 +97,42 @@ if (lastRamp) {
   const day = lastRamp.id.slice(0, 10);
   const pending = !((plan.ftpSetAt || '') >= day || (plan.ftpDeclinedAt || '') >= day);
   console.log(`  Last ramp test ${lastRamp.id.slice(0, 10)}: best 1-min ${lastRamp.bests[60]} W -> FTP ${newFtp} W${pending ? '  >> NOT YET IN PLAN: set plan.ftp and plan.ftpSetAt (see DAILY.md step 3)' : ''}`);
+}
+// ---- Form and compliance (DAILY.md "Signals"): load rows are as of the START of each day
+const series = loadSeries(rides, new Date(today + 'T12:00:00'), 60);
+const now = series.at(-1), weekAgo = series.at(-8);
+if (now) {
+  const tsb = Math.round(now.tsb);
+  const band = tsb <= -25 ? 'HEAVY' : tsb <= -15 ? 'LOW' : 'OK';
+  console.log(`\nForm this morning: TSB ${tsb} -> ${band}${band === 'HEAVY' ? '  >> HEAVY: HARD sessions follow the heavy rules' : band === 'LOW' ? '  >> LOW: HARD sessions kept with a back-off tip' : ''}`);
+  if (weekAgo) console.log(`  Fatigue (ATL) ${r1(weekAgo.atl)} -> ${r1(now.atl)} over 7 days (${now.atl - weekAgo.atl >= 0 ? '+' : ''}${r1(now.atl - weekAgo.atl)}), fitness (CTL) ${r1(weekAgo.ctl)} -> ${r1(now.ctl)}`);
+}
+// session type of a workout, for "last ride of the same type"
+const typeOf = (w) => {
+  if (!w) return null;
+  const t = w.tags || [];
+  if (t.includes('test') || t.includes('max')) return 'test';
+  if (t.includes('vo2')) return 'VO2';
+  if (t.includes('climb') || t.includes('strength') || w.id.startsWith('mtb-') || t.includes('threshold')) return 'MTB / threshold';
+  if (t.includes('tempo')) return 'tempo';
+  return 'endurance';
+};
+const woOf = (id) => library.get(id) || (id && library.get(id.replace(/-\d+$/, '')));
+const scored = rides.filter((r) => r.workoutId && r.compliance && r.id.slice(0, 10) < today && r.id.slice(0, 10) >= addDays(today, -42));
+console.log('Interval compliance, last ride of each type (6 weeks):');
+const lastOfType = new Map();
+for (const r of scored) lastOfType.set(typeOf(woOf(r.workoutId)), r); // rides are oldest first: the last one wins
+if (!lastOfType.size) console.log('  none');
+for (const [type, r] of lastOfType) console.log(`  ${type}: ${r.id.slice(0, 10)} ${r.workoutId}  avg ${r.compliance.avg}%, min ${r.compliance.min}%${r.compliance.min < 90 ? '  >> UNDER 90%' : ''}`);
+const todayW = woOf(plan.days?.[today]);
+if (todayW) {
+  const last = lastOfType.get(typeOf(todayW));
+  console.log(`  Today is ${typeOf(todayW)}${isHard(todayW) ? ' (HARD)' : ''}: last of this type ${last ? `min ${last.compliance.min}%${last.compliance.min < 90 ? ' >> SCALE TO 97% (ERG only)' : ''}` : 'none on file'}`);
+}
+const hardScored = scored.filter((r) => isHard(woOf(r.workoutId))).slice(-2);
+if (hardScored.length === 2) {
+  const both = hardScored.every((r) => r.compliance.min < 90);
+  console.log(`  Last 2 HARD rides: min ${hardScored.map((r) => `${r.compliance.min}% (${r.id.slice(0, 10)})`).join(', ')}${both ? '  >> BOTH UNDER 90%: next HARD ride becomes z2-45' : ''}`);
 }
 const rodeToday = rides.some((r) => r.id.slice(0, 10) === today && r.durSec >= 600);
 if (rodeToday) console.log(`  >> Already rode today: do NOT change today.`);

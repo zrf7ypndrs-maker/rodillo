@@ -1,16 +1,15 @@
 // @ts-check
 // Today and Calendar (#today, #overview, #week, #tab-calendar): the rider overview tiles, the hero (planned workout,
-// rest day or done), the Next days strip, the month calendar with the selected day's detail, and the WHOOP recovery call
-// on them. Moved out of js/app.js Nov 18 (code-health plan step 4) with no change in behavior.
+// rest day or done), the Next days strip, the month calendar with the selected day's detail, and the daily coach's call
+// on them (WHOOP recovery left the app Nov 28: Agustín quit WHOOP). Moved out of js/app.js Nov 18 (code-health plan step 4) with no change in behavior.
 // The day facts and the markup (overview tiles, Next days cards, hero pieces, month grid, day detail, the coach's call) are
 // pure: data and a view `v` in, markup out, tested in test/today.mjs.
-// `v` = { plan, library, rows, whoop, settings, today, gradeHex, zoneHex, prof }, which app.js builds at draw time
-// (todayView()): the plan, rides, WHOOP and settings change, the colors follow the light / dark theme. The profile
-// charts, meta line, main set phrase and the readout come from js/profile.js, drawn with `v.prof` (their look). The DOM part (renderOverview, renderHero, renderWeek, renderCalendar, plan views, WHOOP loading) gets app.js
+// `v` = { plan, library, rows, settings, today, gradeHex, zoneHex, prof }, which app.js builds at draw time
+// (todayView()): the plan, rides and settings change, the colors follow the light / dark theme. The profile
+// charts, meta line, main set phrase and the readout come from js/profile.js, drawn with `v.prof` (their look). The DOM part (renderOverview, renderHero, renderWeek, renderCalendar, plan views) gets app.js
 // state and hooks through initToday(). Never import app.js from here.
 import { flatten, totalDuration, estimateTSS, isTrack } from './engine/workout.js';
 import { loadSeries, ftpEstimate, formLabel, loadNow } from './stats.js';
-import { logMsg } from './ble/base.js';
 import { ls, rides } from './store.js';
 import { dkey, dayDate, addDays, mondayOf } from './dates.js';
 import { fmtTime } from './ridepage.js';
@@ -47,22 +46,34 @@ export function initToday(deps) {
 // ------------------------------------------------------------------ rider overview (top of home)
 export const fmtHours = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
 
-/** Recovery, this week's riding vs plan, fatigue/form, FTP. Uses the same numbers as the Training tab. */
+/** This week's riding vs plan, fatigue/form, FTP (and the coach card on the phone). Same numbers as the Training tab. */
 function renderOverview() {
-  const el = $('#overview');
-  el.innerHTML = overviewHtml(new Date(), isPhone(), view());
-  bindRecoveryAdvice(el);
+  $('#overview').innerHTML = overviewHtml(new Date(), isPhone(), view());
 }
 
-/** Phone recovery card: ring, % and the call from the hero line. */
-function recCardHtml(pct, z, hero, v) {
-  const C = 2 * Math.PI * 27;
-  const ring = `<svg class="rec-ring ${z}" viewBox="0 0 64 64" aria-hidden="true"><circle class="trk" cx="32" cy="32" r="27"/>${pct != null ? `<circle class="arc" cx="32" cy="32" r="27" stroke-dasharray="${(C * pct / 100).toFixed(1)} ${C.toFixed(1)}"/>` : ''}</svg>`;
-  const call = hero.replace('class="hero-rec"', 'class="rc-call"');
-  return `<div class="rec-card">
-      <div class="rc-ring">${ring}<span class="rc-v">${pct != null ? `${pct}<small>%</small>` : `<span class="none">${v.whoop ? 'Not yet' : 'Off'}</span>`}</span></div>
-      <div class="rc-text"><div class="rc-l">Recovery</div>${call}${pct != null ? '' : `<div class="rc-sub">${v.whoop ? 'not scored yet' : 'no WHOOP'}</div>`}</div>
-    </div>`;
+/** Phone coach card: today's call from the daily coach, text only (Agustín, Nov 28). Empty when the coach hasn't
+ *  decided today (rest and strength days, before the morning run). @param {string} key Day key. @param {TodayView} v */
+export function coachCardHtml(key, v) {
+  const d = v.plan?.daily?.[key];
+  if (!d?.reason) return '';
+  return `<div class="coach-card"><div class="cc-l">Coach &middot; ${esc(DECISION_LABEL[d.action] || 'Today')}</div><p class="cc-t">${esc(d.reason)}</p></div>`;
+}
+
+/**
+ * Planned rides done as planned over the `days` before `now` (today counts once ridden). Optional days left out; another
+ * ride in its place doesn't count. @param {Date} now @param {TodayView} v
+ */
+export function planDone(now, v, days = 28) {
+  let done = 0, planned = 0;
+  for (let i = days - 1; i >= 0; i--) {
+    const d = dayInfo(dkey(addDays(now, -i)), v);
+    if (!d.workout || d.optional) continue;
+    const ok = d.ridden.some((r) => r.workoutId === d.workout.id);
+    if (d.isToday && !ok) continue; // today still open
+    planned++;
+    if (ok) done++;
+  }
+  return { done, planned };
 }
 
 /**
@@ -88,7 +99,7 @@ function ftpTrend(real, now, v, est) {
   return { ftpViz, ftpSub };
 }
 
-/** The overview tiles at `now`; `ph` = the phone layout (three tiles and the recovery card). */
+/** The overview tiles at `now`; `ph` = the phone layout (the coach card, then the same three tiles). */
 /** @param {Date} now @param {boolean} ph Phone layout. @param {TodayView} v */
 export function overviewHtml(now, ph, v) {
   const real = (v.rows || []).filter((r) => !r.demo).map((r) => r.summary);
@@ -101,18 +112,11 @@ export function overviewHtml(now, ph, v) {
   // Planned = this week's plan workouts, optional days left out.
   const planned = weekKeys.map((k) => dayInfo(k, v)).filter((d) => d.workout && !d.optional);
   const planSec = planned.reduce((a, d) => a + totalDuration(d.workout), 0);
-  // Recovery: only the % (HRV / RHR / sleep live in the WHOOP app, Agustín, Nov 13). Phone: its own card (ring + the call from
-  // the hero line); the hero line and the tile hide there.
-  const w = whoopDay(dkey(now), v);
-  const today = dayInfo(dkey(now), v);
-  const pct = w?.recovery != null ? w.recovery : null, z = pct != null ? recZone(pct) : '';
-  const recCard = recCardHtml(pct, z, heroRecovery(today, v), v);
   const ld = loadNow(t);
   const est = ftpEstimate(real);
   // Premium look tiles (desktop Nov 13; phone too since Nov 13, 10:45 pm): label on top, number, then one small visual per
-  // tile. Desktop: four tiles, the recovery call stays in the hero line. Phone: the recovery card above, then three tiles.
+  // tile. Desktop: three tiles, the coach's call stays in the hero line. Phone: the coach card above, then the three tiles.
   const dTile = (cls, label, v, viz, sub, info = '') => `<div class="stat ov2 ${cls}">${info ? infoTip(info, label) : ''}<div class="ol">${label}</div><div class="v">${v}</div>${viz}${sub ? `<div class="os">${sub}</div>` : ''}</div>`;
-  const recViz = `<div class="ov-bar ${z}">${pct != null ? `<i style="width:${pct}%"></i>` : ''}</div>`;
   // this week, Monday to Sunday: ring in the planned workout's zone color, filled once ridden; strength / rest = small dot
   const dayDots = weekKeys.map((k, i) => {
     const d = dayInfo(k, v);
@@ -125,12 +129,11 @@ export function overviewHtml(now, ph, v) {
   const wkg = (v.settings.ftp / (v.settings.riderKg || 77)).toFixed(1);
   const { ftpViz, ftpSub } = ftpTrend(real, now, v, est);
   const html =
-    dTile('rec-tile', 'Recovery', pct != null ? `<span class="rz ${z}">${pct}%</span>` : `<span class="none">${v.whoop ? 'Not yet' : 'Off'}</span>`, recViz, pct != null ? '' : (v.whoop ? 'not scored yet' : 'no WHOOP'))
-    + dTile('', 'This week', `${fmtHours(doneSec)}${planSec ? ` <span class="of">/ ${fmtHours(planSec)}</span>` : ''}`, `<div class="ov-week">${dayDots}</div>`, '')
+    dTile('', 'This week', `${fmtHours(doneSec)}${planSec ? ` <span class="of">/ ${fmtHours(planSec)}</span>` : ''}`, `<div class="ov-week">${dayDots}</div>`, '')
     + (ph
       ? dTile('', 'Form', `${ld.form > 0 ? '+' : ''}${ld.form}`, formViz, formLabel(ld.form).toLowerCase(), `${LOAD_INFO.tsb}<br><br>${LOAD_INFO.atl} Fatigue now: ${ld.fatigue}.`)
         + dTile('', 'FTP', `${v.settings.ftp} <span class="of">W</span>`, ftpViz, `${wkg} W/kg`)
-        + recCard // last: the phone pulls it to the top with order: -1
+        + coachCardHtml(dkey(now), v) // last: the phone pulls it to the top with order: -1
       : dTile('', 'Form', `${ld.form > 0 ? '+' : ''}${ld.form} <span class="of">${formLabel(ld.form).toLowerCase()}</span>`, formViz, `fitness ${ld.fitness} &middot; fatigue ${ld.fatigue}`, `${LOAD_INFO.tsb}<br><br>${LOAD_INFO.atl} Fatigue now: ${ld.fatigue}.`)
         + dTile('', 'FTP', `${v.settings.ftp} <span class="of">W &middot; <b>${wkg}</b> W/kg</span>`, ftpViz, ftpSub));
   return html;
@@ -191,22 +194,11 @@ export const BIKE_ICO = '<svg class="bike-ico" viewBox="0 0 156 96" aria-hidden=
   + '<path d="M73 51V78" stroke="currentColor" stroke-width="6" stroke-linecap="round"/></g></svg>';
 const PLAY_ICO = '<svg class="play-ico" viewBox="0 0 16 18" aria-hidden="true"><path d="M2 1.5v15l13-7.5z"/></svg>';
 
-/** Recovery + the coach's call (or the built-in advice), one line under the profile. */
+/** The daily coach's call for today, one line under the profile (desktop; the phone shows it in the coach card). */
 /** @param {DayInfo} today @param {TodayView} v */
-export function heroRecovery(today, v) {
-  const d = whoopDay(today.key, v);
+export function heroCoach(today, v) {
   const decided = coachDecision(today.key, v);
-  const z = d?.recovery != null ? recZone(d.recovery) : '';
-  // The number lives in the overview tile; this line is only the call (dot = zone).
-  const rec = z ? `<span class="rdot ${z}"></span><span>` : '<span>';
-  if (decided) return `<div class="hero-rec">${rec}${decided.replace(/^<p class="coach-call">|<\/p>$/g, '')}</span></div>`;
-  if (!z) return '';
-  const adv = today.workout && !today.done ? recoveryAdvice(today, v) : '';
-  // recoveryAdvice() returns a block; pull its sentence and buttons into the hero line.
-  const p = adv.match(/<p>(.*?)<\/p>/)?.[1] || '';
-  if (!p) return '';
-  const btns = adv.match(/<div class="row-btns">(.*?)<\/div>/s)?.[1] || '';
-  return `<div class="hero-rec">${rec}${p}</span>${btns ? `<span class="row-btns">${btns}</span>` : ''}</div>`;
+  return decided ? `<div class="hero-coach"><span>${decided.replace(/^<p class="coach-call">|<\/p>$/g, '')}</span></div>` : '';
 }
 
 const DONE_ICO = '<svg class="done-ico" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="16"/><path d="M9 16.5l4.8 4.8L23.5 11"/></svg>';
@@ -286,7 +278,7 @@ export function renderHero() {
     : app.coachError ? `<p class="plan-src">Couldn't load the coach plan (${esc(app.coachError.slice(0, 80))}). Showing the last saved copy. Check sync in <a href="#" data-open-settings="sync">Settings</a>.</p>` : '';
   const free = (primary) => `<button class="${primary ? 'primary' : 'ghost'} hero-free" id="btn-free"><span class="hs-label">${primary ? 'Start free ride' : 'Free ride'}</span>${BIKE_ICO}</button>`;
   let body;
-  // Done = the planned workout, or another structured workout in its place (e.g. the red-recovery Zone 2 swap).
+  // Done = the planned workout, or another structured workout in its place (e.g. a Zone 2 swap).
   // A free ride alone leaves today's workout open.
   const doneRide = w && (today.ridden.find((r) => r.workoutId === w.id) || today.ridden.find((r) => r.workoutId));
   if (doneRide) {
@@ -313,7 +305,7 @@ export function renderHero() {
         <div class="hero-btns">${start}${free(false)}</div>
       </div>
       <div class="hero-prof prof-hover">${profileSvg(w, v.prof, 1000, 100)}</div>
-      ${heroRecovery(today, v)}`;
+      ${heroCoach(today, v)}`;
   } else {
     const [name, sub] = today.kind === 'strength' ? ['Strength day', 'Gym day, no ride planned.']
       : today.kind === 'rest' ? ['Rest day', 'Nothing planned. Spin easy if you feel like it.']
@@ -326,7 +318,7 @@ export function renderHero() {
           ${today.done ? `<div class="hero-done"><span class="ck">&#10003;</span> ${esc(today.done.name)} &middot; ${today.done.tss} TSS<button class="ghost small hero-done-see" data-ride="${esc(today.done.id)}">See ride</button></div>` : ''}
         </div>
         <div class="hero-btns">${free(true)}</div>
-      </div>${heroRecovery(today, v)}`;
+      </div>${heroCoach(today, v)}`;
   }
   el.innerHTML = `${src}<section class="hero ${w ? '' : 'nowo'}${body.includes('hero-nums') ? ' has-nums' : ''}" style="--c:${w ? workoutColor(w, v) : 'transparent'}" aria-label="Today">${body}</section>`;
   $('#btn-free').onclick = (e) => startFree(/** @type {HTMLElement} */ (e.currentTarget));
@@ -334,7 +326,6 @@ export function renderHero() {
   const s = $('#hero-start');
   if (s) s.onclick = () => startWorkout(w, 1, s);
   if (w) bindProfileHover(el.querySelector('.hero-prof'), w, v.prof);
-  bindRecoveryAdvice(el);
 }
 
 export function renderWeek() {
@@ -343,7 +334,7 @@ export function renderWeek() {
   renderHero();
   renderOverview();
   if (!app.plan) { el.classList.add('hidden'); return; }
-  // Re-renders (plan reload, tab switch, WHOOP) keep the scroll position;
+  // Re-renders (plan reload, tab switch) keep the scroll position;
   // only a new day (or the first render) starts the strip at tomorrow again.
   const prev = $('#week-strip');
   const keepScroll = prev && prev.dataset.start === dkey(new Date()) ? prev.scrollLeft : 0;
@@ -362,7 +353,6 @@ export function renderWeek() {
   strip.scrollLeft = keepScroll;
   syncBack();
   bindDayCards(el);
-  bindRecoveryAdvice(el);
 }
 
 function bindDayCards(root) {
@@ -412,8 +402,8 @@ export function calGridHtml(ym, sel, v) {
     }).join('');
 }
 
-/** The selected day's detail: the result once the planned workout is ridden, else the plan; then the coach's call,
- *  WHOOP and any other rides that day. */
+/** The selected day's detail: the result once the planned workout is ridden, else the plan; then the coach's call and
+ *  any other rides that day. */
 /** @param {string} sel Day key. @param {TodayView} v */
 export function calDayHtml(sel, v) {
   const info = dayInfo(sel, v);
@@ -438,53 +428,13 @@ export function calDayHtml(sel, v) {
       <button class="${info.isPast ? 'ghost' : 'primary'} small" data-startday="${sel}">${info.isToday ? 'Start' : 'Ride it now'}</button></div>`;
   } else html += `<p class="muted">${info.kind === 'strength' ? 'Strength day: no ride planned.' : info.kind === 'rest' ? 'Rest day.' : 'Nothing planned.'}</p>`;
   html += coachDecision(sel, v);
-  const wd = whoopDay(sel, v);
-  if (wd?.recovery != null) html += `<div class="cal-ride" style="color:var(--muted)">WHOOP: recovery <b class="rz ${recZone(wd.recovery)}">${wd.recovery}%</b></div>`; // recovery only (Agustín, Nov 13)
   for (const r of info.ridden.filter((x) => x !== doneRide)) {
     html += `<div class="cal-ride">&#10003; <b>${esc(r.name)}</b> &middot; ${fmtTime(r.durSec)}${r.np != null ? ` &middot; NP ${r.np} W` : ''} &middot; TSS ${r.tss}${r.tssFrom === 'hr' ? ' (from HR)' : ''}${r.avgHr ? ` &middot; HR ${r.avgHr}` : ''}${r.compliance ? ` &middot; intervals ${r.compliance.avg}% (min ${r.compliance.min}%)` : ''}<button class="ghost small cal-see" data-ride="${esc(r.id)}">${SEE_ICO}See ride</button></div>`;
   }
   return html;
 }
 
-// ------------------------------------------------------------------ WHOOP recovery
-/** @param {number} r Recovery, %. */
-export const recZone = (r) => (r >= 67 ? 'green' : r >= 34 ? 'yellow' : 'red');
-/** @param {string} key Day key. @param {TodayView} [v] */
-export const whoopDay = (key, v = view()) => v.whoop?.[key];
-
-/** @param {Workout} w */
-export function isHard(w) {
-  if (!w) return false;
-  if ((w.tags || []).some((t) => ['vo2', 'threshold', 'test', 'max'].includes(t))) return true;
-  return flatten(w).some((x) => x.kind === 'erg' && x.dur >= 120 && (x.from + x.to) / 2 >= 0.88);
-}
-
-/** Coach's read of today's recovery vs today's session. */
-/** @param {DayInfo} today @param {TodayView} v */
-export function recoveryAdvice(today, v) {
-  if (!today) return '';
-  const d = whoopDay(today.key, v);
-  // The recovery number itself lives only in the overview tile at the top; here just the call.
-  // The morning coach run already weighed recovery against the plan: show its call, don't adjust twice.
-  const decided = coachDecision(today.key, v);
-  if (d?.recovery == null) return decided;
-  const z = recZone(d.recovery), w = today.workout;
-  if (decided) return `<div class="rec-advice ${z} stacked">${decided}</div>`;
-  if (!w || today.done) return '';
-  let advice = '', btns = '';
-  if (z === 'red' && isHard(w)) {
-    advice = `Hard session on a red recovery day is a bad trade. Swap to easy Zone 2, or ride it at 90%.`;
-    btns = `<button class="primary small" data-rec="swap">Swap to Zone 2, 60 min</button><button class="ghost small" data-rec="0.9">Ride it at 90%</button>`;
-  } else if (z === 'red') {
-    advice = 'Red recovery: keep it truly easy today; drop to 95% if HR runs high.';
-    btns = `<button class="ghost small" data-rec="0.95">Ride at 95%</button>`;
-  } else if (z === 'yellow' && isHard(w)) {
-    advice = 'Yellow recovery: ride as planned. If the first rep feels like a fight, nudge effort down 2-3% with the left shifter.';
-    btns = `<button class="ghost small" data-rec="0.97">Start at 97%</button>`;
-  } else advice = 'Green light: ride as planned.';
-  return `<div class="rec-advice ${z}"><p>${advice}</p>${btns ? `<div class="row-btns">${btns}</div>` : ''}</div>`;
-}
-
+// ------------------------------------------------------------------ the daily coach's call
 export const DECISION_LABEL = { kept: 'Ride as planned', scaled: 'Adjusted', swapped: 'Swapped', moved: 'Moved', rest: 'Rest instead' };
 
 /** The daily coach run's decision for a day (plan.daily[key]), as HTML. */
@@ -496,27 +446,8 @@ export function coachDecision(key, v) {
   return `<p class="coach-call"><span class="tag coach">coach &middot; ${esc(label)}</span> ${esc(d.reason)}</p>`;
 }
 
-function bindRecoveryAdvice(root) {
-  root.querySelectorAll('[data-rec]').forEach((b) => (b.onclick = () => {
-    const today = dayInfo(dkey(new Date()), view());
-    if (b.dataset.rec === 'swap') { const z2 = app.library.find((x) => x.id === 'z2-60'); if (z2) startWorkout(z2); }
-    else if (today.workout) startWorkout(today.workout, Number(b.dataset.rec));
-  }));
-}
-
-async function loadWhoop() {
-  const gh = syncClient();
-  app.whoop = gh ? ls.get('whoop', null) : null; // private: signed in only
-  if (!gh) return;
-  try {
-    const r = await gh.getJson('whoop/daily.json');
-    if (r?.json?.days) { app.whoop = r.json.days; ls.set('whoop', app.whoop); }
-  } catch (e) { logMsg('whoop', e.message); }
-}
-
 export async function refreshPlanViews() {
   app.rows = await trainingRows();
-  await loadWhoop();
   renderWeek();
   if (app.tab === 'calendar') renderCalendar();
 }

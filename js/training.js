@@ -24,14 +24,13 @@ import { dkey, dayDate } from './dates.js';
 /** @type {Deps['dataRepo']} */ let dataRepo;
 /** @type {Deps['syncHint']} */ let syncHint;
 /** @type {Deps['syncPending']} */ let syncPending;
-/** @type {Deps['whoopDay']} */ let whoopDay;
-/** @type {Deps['recZone']} */ let recZone;
+/** @type {Deps['planDone']} */ let planDone;
 /** @type {Deps['openRide']} */ let openRide;
 /** @type {Deps['downloadFit']} */ let downloadFit;
 
 /** @param {import('./types.js').TrainingDeps} deps */
 export function initTraining(deps) {
-  ({ app, look, trainingRows, syncClient, dataRepo, syncHint, syncPending, whoopDay, recZone, openRide, downloadFit } = deps);
+  ({ app, look, trainingRows, syncClient, dataRepo, syncHint, syncPending, planDone, openRide, downloadFit } = deps);
 }
 
 
@@ -222,8 +221,9 @@ export async function renderTraining() {
     card(`${ld.form > 0 ? '+' : ''}${ld.form}`, 'Form (TSB)', formLabel(ld.form), LOAD_INFO.tsb),
     card(`${thisWeek.hours}h`, 'This week', `${thisWeek.tss} TSS &middot; ${thisWeek.rides} rides`),
     (() => {
-      const t = whoopDay(dkey(new Date())) || Object.values(app.whoop || {}).at(-1);
-      return t?.recovery != null ? card(`<span class="rz ${recZone(t.recovery)}">${t.recovery}%</span>`, 'Recovery (WHOOP)', '') : card('-', 'Recovery (WHOOP)', 'not connected');
+      // replaced Recovery (WHOOP) on Nov 28: planned rides done as planned, last 4 weeks (what the daily coach reads too)
+      const p = planDone();
+      return card(p.planned ? `${p.done}/${p.planned}` : '-', 'Plan done', 'last 4 weeks');
     })(),
     card(`${app.settings.ftp} W`, 'FTP', [est.from20min && `20-min est ${est.from20min}`, est.fromRamp && `ramp ${est.fromRamp}`].filter(Boolean).join(' &middot; ') || 'no estimate yet'),
   ].join('');

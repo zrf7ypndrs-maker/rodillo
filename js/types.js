@@ -306,13 +306,6 @@
 
 /** @typedef {{ date: string, tss: number, ctl: number, atl: number, tsb: number }} LoadRow A day of loadSeries(). */
 
-/**
- * @typedef {object} WhoopDay A day of whoop/daily.json in rodillo-data. Only `recovery` is shown (Agustín, Nov 13).
- * @property {number} [recovery] %.
- * @property {number} [hrv]
- * @property {number} [rhr]
- */
-
 // ------------------------------------------------------------------ app state (js/app.js `app`)
 
 /**
@@ -330,7 +323,6 @@
  * @property {string} tab 'today' | 'workouts' | 'calendar' | 'training'.
  * @property {number} focus
  * @property {string} woKind 'erg' | 'slope' | 'mine'.
- * @property {Record<string, WhoopDay> | null} [whoop]
  * @property {RideRow[]} [rows]
  * @property {string} [theme]
  * @property {boolean} [usedNav]
@@ -417,7 +409,6 @@
  * @property {Plan | null} plan
  * @property {Workout[]} library
  * @property {RideRow[]} rows
- * @property {Record<string, WhoopDay> | null} whoop
  * @property {Settings} settings
  * @property {string} today Day key.
  * @property {GradeHex} gradeHex
@@ -564,8 +555,7 @@
  * @property {() => string} dataRepo
  * @property {() => string} syncHint
  * @property {() => any} syncPending
- * @property {(key: string) => WhoopDay | undefined} whoopDay
- * @property {(pct: number) => string} recZone
+ * @property {() => { done: number, planned: number }} planDone Planned rides done as planned, last 4 weeks.
  * @property {(id: string) => void} openRide
  * @property {(ride: any) => any} downloadFit
  */

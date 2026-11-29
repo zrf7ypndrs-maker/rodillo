@@ -21,7 +21,7 @@ import { initGarage, openGarage, openGearing, dtSpec, forgetBikePhotos } from '.
 import { initSettings, numField, detectTrainer, shiftLine, renderSignIn } from './settings.js';
 import { initTraining, renderTraining } from './training.js';
 import { initLibrary, renderLibrary, setWoKind, refreshGradeRanges, cutClimb, gradeBand } from './library.js';
-import { initToday, renderHero, renderWeek, renderCalendar, refreshPlanViews, trainingRows, whoopDay, recZone, BIKE_ICO } from './today.js';
+import { initToday, renderHero, renderWeek, renderCalendar, refreshPlanViews, trainingRows, planDone, BIKE_ICO } from './today.js';
 import { $, $$, esc, toast, placeInk, inkObserver, slideIn } from './ui.js';
 import { profileSvg } from './profile.js';
 import { initRidePhone, renderPhone, sizePhoneChart } from './ridephone.js';
@@ -71,8 +71,8 @@ const rideLook = () => (ensureTokens(), { INK, MUTED, RULE, FTP_LINE, HR_LINE, T
 const profileLook = () => ({ ftp: app.settings.ftp, zoneHex, gradeHex });
 // what the Workouts library rows (js/library.js) draw with, read at draw time: settings, plan and theme change
 const libView = () => ({ settings: app.settings, plan: app.plan, today: dkey(new Date()), signedIn: signedIn(), GRADE, ZC, prof: profileLook() });
-// what Today and Calendar (js/today.js) draw with, read at draw time: the plan, rides, WHOOP and settings change, colors follow the theme
-const todayView = () => ({ plan: app.plan, library: app.library, rows: app.rows, whoop: app.whoop, settings: app.settings, today: dkey(new Date()), gradeHex, zoneHex, prof: profileLook() });
+// what Today and Calendar (js/today.js) draw with, read at draw time: the plan, rides and settings change, colors follow the theme
+const todayView = () => ({ plan: app.plan, library: app.library, rows: app.rows, settings: app.settings, today: dkey(new Date()), gradeHex, zoneHex, prof: profileLook() });
 const NUM_FONT = 'Archivo, system-ui, sans-serif';
 const zoneHex = (f) => ZC[ZONES[zoneOf(f)].color]; // Coggan zones from zones.js
 // rampStops(from, to, zoneHex), a ramp's zone color stops, lives in js/profile.js (profiles and the ride chart)
@@ -1251,7 +1251,8 @@ document.addEventListener('click', (/** @type {ElementEvent} */ e) => {
   $('#btn-garage').click();
 });
 // ---- Training tab: js/training.js
-initTraining({ app, look: chartLook, trainingRows, syncClient, dataRepo, syncHint, syncPending, whoopDay, recZone, openRide, downloadFit });
+try { localStorage.removeItem('rodillo.whoop'); } catch { /* WHOOP left the app Nov 28: the old cache goes */ }
+initTraining({ app, look: chartLook, trainingRows, syncClient, dataRepo, syncHint, syncPending, planDone: () => planDone(new Date(), todayView()), openRide, downloadFit });
 // ---- Settings panel (Rider / Ride / Road feel / Trainer / Sync): js/settings.js
 /**
  * Settings changed what other screens show: who is signed in, the token or data repo (Mine workouts, the plan and its source
@@ -1266,7 +1267,7 @@ function refreshAfterSettings() {
 
 // ---- leaving rodillo-data on this browser (Sign out, or the token cleared): nothing private stays behind
 // Everything that came from rodillo-data or is the rider's own: ride history, the coach's plan and workouts, Mine,
-// WHOOP, settings (they live in the plan and come back on the next sign-in), bike photos, ride files.
+// the old WHOOP cache (WHOOP left the app Nov 28), settings (they live in the plan and come back on the next sign-in), bike photos, ride files.
 const PRIVATE_KEYS = ['remoteIndex', 'remoteIndexAt', 'coachPlan', 'coachWorkouts', 'mineDoc', 'minePending', 'whoop',
   'settingsBase', 'settingsPending', 'pendingDeletes', 'garagePhotos'];
 /** What this browser has that never reached rodillo-data, as words for the question ('' = nothing). */
@@ -1297,7 +1298,7 @@ async function leaveData(revoke, keepsAccess) {
 async function forgetHere() {
   for (const k of PRIVATE_KEYS) localStorage.removeItem(`rodillo.${k}`);
   try { await rides.clear(); await docs.clear(); } catch (e) { logMsg('app', `could not clear rides: ${e.message}`); }
-  Object.assign(app, { coachPlan: null, coachWorkouts: [], mineDoc: null, whoop: null, rows: [], coachError: null, coachNoRepo: null });
+  Object.assign(app, { coachPlan: null, coachWorkouts: [], mineDoc: null, rows: [], coachError: null, coachNoRepo: null });
   forgetBikePhotos();
   if (!(app.session && !app.session.finished)) { // mid-ride the ride keeps its settings; the next load starts clean
     app.settings = { ...DEFAULT_SETTINGS };

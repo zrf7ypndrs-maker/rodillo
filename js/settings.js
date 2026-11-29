@@ -34,6 +34,9 @@ import { $, $$, esc, toast, fld, placeInk, inkObserver, slideIn } from './ui.js'
 /** @type {Deps['leaveData']} */ let leaveData;
 
 // One tab per section. Number fields: [key, label, step, mult, help, offset].
+// Resting HR for scoring imported rides without power: Agustín's 60-day WHOOP average (56.8) on Nov 28, when WHOOP left the app.
+const REST_HR = 56;
+
 const SET_TABS = {
   rider: [['ftp', 'FTP (W)', 1], ['riderKg', 'Rider weight (kg)', 0.1]],
   ride: [['autoPauseSec', 'Auto-pause after (s, 0 = off)', 1, 1, 'ERG: no pedaling. Slope: bike stopped.']],
@@ -238,8 +241,7 @@ export function initSettings(deps) {
       const { found, skip } = await scanFiles(files, { since, onProgress: (a, b) => { st.textContent = `Reading ${a} of ${b} activities...`; } });
       st.textContent = 'Checking your history...';
       const existing = await gh.fetchIndex();
-      const rhrs = Object.values(app.whoop || {}).map((d) => d.rhr).filter(Boolean).sort((a, b) => a - b);
-      const restHr = rhrs.length ? rhrs[Math.floor(rhrs.length / 2)] : 55;
+      const restHr = REST_HR;
       const { docs, stats, hrCfg, withPower } = buildImport(found, existing, { ftp: app.settings.ftp, restHr });
       const skipped = [
         stats.already && `${stats.already} already in Rodillo`, stats.dupes && `${stats.dupes} recorded twice`,

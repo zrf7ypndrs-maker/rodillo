@@ -63,4 +63,4 @@ Agustín's own Zwift replacement (vanilla JS web app on GitHub Pages). Private d
 - Friends on this app: js/app.js (`dataRepo`, `starterPlan`); `claude/rodillo-friend-setup.md`.
 - Ride history import: js/importer.js, js/settings.js; `claude/rodillo-history-import.md`.
 - Workout builder and Mine: js/builder.js, js/mine.js; `claude/rodillo-workout-builder.md`.
-- WHOOP: whoop.html, rodillo-data workflow; `claude/rodillo-status.md` (WHOOP), recovery-only display in `claude/rodillo-home-redesign.md`.
+- Daily coach (load + compliance, no WHOOP since Nov 28): `tools/daily.mjs`, rodillo-data `coach/DAILY.md`; shown by js/today.js (`heroCoach`, `coachCardHtml`). WHOOP is paused, not removed: whoop.html and the rodillo-data workflow stay for a return; `claude/rodillo-status.md` (WHOOP).

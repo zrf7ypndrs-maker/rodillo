@@ -456,14 +456,14 @@ async function mineRun() {
   await ctx.close();
 }
 
-// ---- Today + Calendar: a plan, rides and WHOOP seeded for one week, the clock fixed on three days of it.
+// ---- Today + Calendar: a plan and rides seeded for one week, the clock fixed on three days of it.
 // The public plan (plans/current.json) is replaced by this one, so the checks don't change when the coach edits the plan.
 const PLAN = {
   name: 'Smoke week', ftp: 200,
   days: { '2026-11-16': 'z2-60', '2026-11-17': 'vo2-30-15', '2026-11-18': 'sweetspot-3x12', '2026-11-19': 'rest', '2026-11-20': 'strength', '2026-11-21': 'sim-rolling-45', '2026-11-22': 'z2-90' },
   optional: ['2026-11-22'],
   notes: { '2026-11-18': 'Smoke note: steady, not heroic.' },
-  daily: { '2026-11-19': { action: 'rest', reason: 'Smoke coach: legs need a day.' } },
+  daily: { '2026-11-18': { action: 'scaled', reason: 'Smoke coach: ride it at 97%.' }, '2026-11-19': { action: 'rest', reason: 'Smoke coach: legs need a day.' } },
 };
 const rideAt = (day, hh, mm, x) => { const d = new Date(2026, 10, day, hh, mm); return { id: `${d.toLocaleDateString('en-CA')}T${String(hh).padStart(2, '0')}${String(mm).padStart(2, '0')}`, start: d.toISOString(), ftp: 250, ...x }; };
 // newest first, like rodillo-data index.json: a free ride the morning of the workout day, the Tuesday workout done, an older Zone 2
@@ -472,7 +472,6 @@ const RIDES = [
   rideAt(17, 18, 30, { name: 'VO2max 30/15 x 3 sets', workoutId: 'vo2-30-15', tags: ['vo2'], durSec: 3300, np: 210, avgP: 180, if: 0.84, kj: 600, tss: 72, avgHr: 150, maxHr: 178, compliance: { avg: 97, min: 93, reps: 30 } }),
   rideAt(12, 18, 0, { name: 'Zone 2, 60 min', workoutId: 'z2-60', tags: ['z2'], durSec: 3600, np: 160, avgP: 155, if: 0.64, tss: 41, avgHr: 128 }),
 ];
-const WHOOP = { '2026-11-17': { recovery: 70 }, '2026-11-18': { recovery: 25 } };
 const DAY_AT = { done: new Date(2026, 10, 17, 20, 0), workout: new Date(2026, 10, 18, 9, 0), rest: new Date(2026, 10, 19, 9, 0) };
 const fmtHours = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
 const W = (id) => LIB.find((w) => w.id === id);
@@ -482,7 +481,7 @@ async function todayRun(viewport, label) {
   const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
   await ctx.route((url) => url.pathname.endsWith('/plans/current.json'), (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PLAN) }));
-  const gh = {}; // signed in: history and WHOOP come from the mocked rodillo-data (the plan stays the public one above)
+  const gh = {}; // signed in: history comes from the mocked rodillo-data (the plan stays the public one above)
   await mockGitHub(ctx, gh);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`today ${label}: ${e.message}`));
@@ -506,12 +505,12 @@ async function todayRun(viewport, label) {
   await page.goto(base, { waitUntil: 'load' });
   await page.evaluate((t) => localStorage.setItem('rodillo.sync', t), TOKEN);
   const seed = (rides) => { // rodillo-data and this browser's cached copy agree, so the first draw already has them
-    gh['index.json'] = { rides }; gh['whoop/daily.json'] = { days: WHOOP };
-    return page.evaluate(([r, whoop]) => { localStorage.setItem('rodillo.remoteIndex', JSON.stringify(r)); localStorage.setItem('rodillo.whoop', JSON.stringify(whoop)); }, [rides, WHOOP]);
+    gh['index.json'] = { rides };
+    return page.evaluate((r) => localStorage.setItem('rodillo.remoteIndex', JSON.stringify(r)), rides);
   };
   await seed(RIDES.slice(1)); // the free ride comes later
 
-  // ---- workout day (Wed Nov 18): planned Sweet spot, red recovery (then a free ride, below)
+  // ---- workout day (Wed Nov 18): planned Sweet spot, the coach scaled it (then a free ride, below)
   await at(DAY_AT.workout);
   const ftp = (await lsGet(page, 'settings')).ftp;
   const ss = W('sweetspot-3x12'), set = mainSet(ss, ftp).replace(/\s+/g, ' ');
@@ -521,8 +520,7 @@ async function todayRun(viewport, label) {
       cls: h.className, name: q('.hero-name')?.textContent.trim(), meta: q('.hero-meta')?.textContent.replace(/\s+/g, ' '), desc: q('.hero-desc')?.textContent,
       btns: [...h.querySelectorAll('.hero-btns button')].map((b) => [b.id, b.className.includes('primary'), b.textContent.trim()]),
       doneLine: q('.hero-done')?.textContent.replace(/\s+/g, ' ').trim(), doneSee: !!q('.hero-done .hero-done-see'),
-      bars: h.querySelectorAll('.hero-prof svg [data-i]').length, rec: q('.hero-rec')?.textContent.replace(/\s+/g, ' ').trim(), recDot: q('.hero-rec .rdot')?.className,
-      recBtns: [...h.querySelectorAll('.hero-rec [data-rec]')].map((b) => b.dataset.rec), main: q('.hero-nums .hn.main .v')?.textContent,
+      bars: h.querySelectorAll('.hero-prof svg [data-i]').length, rec: q('.hero-coach')?.textContent.replace(/\s+/g, ' ').trim(), main: q('.hero-nums .hn.main .v')?.textContent,
     };
   });
   if (/nowo|done/.test(hero.cls) || hero.name !== ss.name) fail(`workout day hero ${hero.cls} "${hero.name}"`);
@@ -531,7 +529,8 @@ async function todayRun(viewport, label) {
   if (JSON.stringify(hero.btns.map(([id, p]) => [id, p])) !== JSON.stringify([['hero-start', true], ['btn-free', false]]) || !/Start workout/.test(hero.btns[0][2])) fail(`hero buttons ${JSON.stringify(hero.btns)}`);
   if (hero.doneLine) fail(`done line "${hero.doneLine}" before any ride`);
   if (hero.bars !== flatten(ss, ftp).length) fail(`hero profile has ${hero.bars} intervals, expected ${flatten(ss, ftp).length}`);
-  if (!/red recovery/i.test(hero.rec || '') || !/red/.test(hero.recDot || '') || hero.recBtns.join() !== 'swap,0.9') fail(`hero recovery line "${hero.rec}" ${hero.recBtns.join()}`);
+  if (hero.rec !== 'coach · Adjusted Smoke coach: ride it at 97%.') fail(`hero coach line "${hero.rec}"`);
+  if (await vis('#today .hero-coach') === phone) fail(`hero coach line ${phone ? 'shown on the phone (the card has it)' : 'hidden on desktop'}`);
   // big numbers (premium look, phone Nov 12, desktop Nov 13) replace the meta line on both layouts
   if (!(await vis('#today .hero-nums')) || await vis('#today .hero-meta')) fail('hero shows the meta line instead of the big numbers');
   if (hero.main?.replace(/W$/, '') !== set.match(/at ([\d/]+) W/)[1]) fail(`hero main watts ${hero.main}, set "${set}"`);
@@ -540,20 +539,20 @@ async function todayRun(viewport, label) {
   const ssSegs = flatten(ss, ftp);
   for (const k of [0, ssSegs.findIndex((g) => g.rep), ssSegs.length - 1]) await checkReadout(page, '#today .hero-prof', ss, k, ftp, phone, fail, `hero stretch ${k}`);
   await checkReadoutComesAndGoes(page, '#today .hero-prof', 0, phone, '#today .hero-name', fail, 'hero');
-  // a free ride this morning: the workout stays open (Start still first) with a done line, and the recovery call goes
+  // a free ride this morning: the workout stays open (Start still first) with a done line, and the coach's call stays
   await seed(RIDES);
   await at(DAY_AT.workout);
-  const free = await page.evaluate(() => ({ name: document.querySelector('#today .hero-name').textContent.trim(), start: !!document.querySelector('#hero-start'), rec: !!document.querySelector('#today .hero-rec'),
+  const free = await page.evaluate(() => ({ name: document.querySelector('#today .hero-name').textContent.trim(), start: !!document.querySelector('#hero-start'), rec: !!document.querySelector('#today .hero-coach'),
     line: document.querySelector('#today .hero-done')?.textContent.replace(/\s+/g, ' ').trim(), see: !!document.querySelector('#today .hero-done .hero-done-see') }));
-  if (free.name !== ss.name || !free.start || !/Free ride · 15 TSS/.test(free.line || '') || !free.see || free.rec) fail(`after a free ride ${JSON.stringify(free)}`);
+  if (free.name !== ss.name || !free.start || !/Free ride · 15 TSS/.test(free.line || '') || !free.see || !free.rec) fail(`after a free ride ${JSON.stringify(free)}`);
 
-  // overview tiles: recovery, this week (done / planned, optional day left out), form, FTP
+  // overview tiles: this week (done / planned, optional day left out), form, FTP; the phone's coach card
   const ov = await page.evaluate(() => {
     const shown = (el) => el.getBoundingClientRect().height > 0 && getComputedStyle(el).display !== 'none';
     return {
       tiles: [...document.querySelectorAll('#overview .stat.ov2')].filter(shown).map((t) => [t.querySelector('.ol').textContent, t.querySelector('.v').textContent.replace(/\s+/g, ' ').trim()]),
       dots: [...document.querySelectorAll('#overview .ov-week .wd')].map((d) => d.className.replace('wd ', '')),
-      card: [...document.querySelectorAll('#overview .rec-card')].filter(shown).map((c) => c.querySelector('.rc-v').textContent),
+      card: [...document.querySelectorAll('#overview .coach-card')].filter(shown).map((c) => [...c.children].map((x) => x.textContent.replace(/\s+/g, ' ').trim()).join(' ')),
     };
   });
   const real = RIDES;
@@ -563,8 +562,8 @@ async function todayRun(viewport, label) {
   const doneSec = real.filter((r) => weekKeys.includes(r.id.slice(0, 10))).reduce((a, r) => a + r.durSec, 0);
   const tile = (l) => ov.tiles.find(([x]) => x === l)?.[1];
   const labels = ov.tiles.map(([l]) => l).join();
-  if (labels !== (phone ? 'This week,Form,FTP' : 'Recovery,This week,Form,FTP')) fail(`overview tiles ${labels}`);
-  if (phone ? ov.card.join() !== '25%' : tile('Recovery') !== '25%') fail(`recovery ${phone ? ov.card.join() : tile('Recovery')}`);
+  if (labels !== 'This week,Form,FTP') fail(`overview tiles ${labels}`);
+  if (ov.card.join() !== (phone ? 'Coach · Adjusted Smoke coach: ride it at 97%.' : '')) fail(`coach card ${JSON.stringify(ov.card)}`);
   if (tile('This week') !== `${fmtHours(doneSec)} / ${fmtHours(planSec)}`) fail(`this week "${tile('This week')}", expected ${fmtHours(doneSec)} / ${fmtHours(planSec)}`);
   // a day's dot fills once anything is ridden (like the Calendar's check mark), so the free ride fills today's
   if (ov.dots.join() !== 'plan,done,done today,off,off,plan,plan') fail(`week dots ${ov.dots.join()}`);
@@ -576,7 +575,7 @@ async function todayRun(viewport, label) {
   const want = [['2026-11-19', 'Rest', ''], ['2026-11-20', 'Strength', ''], ['2026-11-21', W('sim-rolling-45').name, ''], ['2026-11-22', W('z2-90').name, 'Optional'], ['2026-11-23', 'Nothing planned', '']];
   if (strip.length !== 13 || JSON.stringify(strip.slice(0, 5)) !== JSON.stringify(want)) fail(`Next days ${JSON.stringify(strip.slice(0, 5))} (${strip.length} cards)`);
   if (!(await page.isDisabled('#week [data-scroll="-1"]'))) fail('Next days starts scrolled');
-  ok(`${label}: Today on a workout day (fixed clock): hero, recovery call, profile readout (ramp, rep, last step, comes and goes), a free ride done, overview tiles, Next days`);
+  ok(`${label}: Today on a workout day (fixed clock): hero, coach call and card, profile readout (ramp, rep, last step, comes and goes), a free ride done, overview tiles, Next days`);
 
   // a Next days card opens that day in the Calendar
   await page.click('#week-strip .day[data-day="2026-11-21"]');
@@ -605,11 +604,11 @@ async function todayRun(viewport, label) {
   const det = () => page.evaluate(() => {
     const d = document.querySelector('#cal-detail'), q = (s) => d.querySelector(s)?.textContent.replace(/\s+/g, ' ').trim();
     return { h: q('h3'), name: q('.wo-name'), done: q('.cal-done-name'), sub: q('.cal-done-sub'), stats: d.querySelectorAll('.cal-stats .hs').length, start: q('[data-startday]'), startPrimary: !!d.querySelector('[data-startday].primary'),
-      missed: q('.cal-missed-line'), coach: q('.coach-call'), whoop: [...d.querySelectorAll('.cal-ride')].map((x) => x.textContent.replace(/\s+/g, ' ').trim()), text: d.textContent.replace(/\s+/g, ' '), bars: d.querySelectorAll('.cal-prof svg [data-i]').length };
+      missed: q('.cal-missed-line'), coach: q('.coach-call'), rides: [...d.querySelectorAll('.cal-ride')].map((x) => x.textContent.replace(/\s+/g, ' ').trim()), text: d.textContent.replace(/\s+/g, ' '), bars: d.querySelectorAll('.cal-prof svg [data-i]').length };
   });
   let dd = await det();
   if (!/^Wednesday, November 18/.test(dd.h) || dd.name !== ss.name || dd.start !== 'Start' || !dd.startPrimary || !dd.text.includes(`Coach: ${PLAN.notes['2026-11-18']}`) || dd.bars !== flatten(ss, ftp).length) fail(`today's detail ${JSON.stringify(dd)}`);
-  if (!dd.whoop.some((x) => /WHOOP: recovery 25%/.test(x)) || !dd.whoop.some((x) => /Free ride .*TSS 15.*See ride/.test(x))) fail(`today's detail rides / WHOOP ${JSON.stringify(dd.whoop)}`);
+  if (dd.rides.length !== 1 || !/Free ride .*TSS 15.*See ride/.test(dd.rides[0]) || !/Adjusted/.test(dd.coach || '')) fail(`today's detail rides / coach ${JSON.stringify(dd)}`);
   // today's detail chart reads out too (its own copy of the profile, bound when the day opens)
   for (const k of [ssSegs.findIndex((g) => g.rep), ssSegs.length - 1]) await checkReadout(page, '#cal-detail .cal-prof', ss, k, ftp, phone, fail, `Calendar today stretch ${k}`);
   await checkReadoutComesAndGoes(page, '#cal-detail .cal-prof', 0, phone, '#cal-detail h3', fail, 'Calendar today');
@@ -644,7 +643,7 @@ async function todayRun(viewport, label) {
   const rest = await page.evaluate(() => {
     const h = document.querySelector('#today .hero');
     return { cls: h.className, name: h.querySelector('.hero-name').textContent, desc: h.querySelector('.hero-desc')?.textContent, start: !!h.querySelector('#hero-start'), prof: !!h.querySelector('.hero-prof'),
-      free: [h.querySelector('#btn-free').className.includes('primary'), h.querySelector('#btn-free').textContent.trim()], rec: h.querySelector('.hero-rec')?.textContent.replace(/\s+/g, ' ').trim() };
+      free: [h.querySelector('#btn-free').className.includes('primary'), h.querySelector('#btn-free').textContent.trim()], rec: h.querySelector('.hero-coach')?.textContent.replace(/\s+/g, ' ').trim() };
   });
   if (!rest.cls.includes('nowo') || rest.name !== 'Rest day' || !/Nothing planned/.test(rest.desc) || rest.start || rest.prof || !rest.free[0] || rest.free[1] !== 'Start free ride') fail(`rest day hero ${JSON.stringify(rest)}`);
   if (!/Rest instead/.test(rest.rec || '') || !rest.rec.includes('Smoke coach')) fail(`rest day coach call "${rest.rec}"`);
@@ -1578,7 +1577,7 @@ async function phoneRideRun() {
 async function run(viewport, label) {
   const phone = label === 'phone';
   const ctx = await browser.newContext({ viewport, hasTouch: label === 'phone', isMobile: label === 'phone' });
-  // nothing leaves the machine: GitHub, WHOOP and fonts CDNs get an empty answer (rodillo-data's index: the history)
+  // nothing leaves the machine: GitHub and fonts CDNs get an empty answer (rodillo-data's index: the history)
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
   const history = { rides: HISTORY };
   // HISTORY[1]'s ride file, so its ride page loads (and can be deleted); HISTORY[2] has none ("details are in rodillo-data")

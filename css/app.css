@@ -1,7 +1,7 @@
 /* =====================================================================
    Rodillo visual system: a bike computer, not a gaming dashboard.
    - Light "screen" background, black ink. Color is reserved for data:
-     power zones, grade, recovery. There is no brand accent color.
+     power zones, grade. There is no brand accent color.
    - One typeface, Archivo, used across its width axis:
      compressed + heavy for every number (race-number numerals),
      normal width for text, extra-wide for the wordmark.
@@ -107,7 +107,7 @@
    (`html:has(#home.active)`), so the ride screen and the panels its pause screen opens keep the tokens above.
    --glass, --glass-sheen, --lens, --lens-edge and --nav-text are the phone nav pill's liquid glass (desktop keeps text tabs).
    The rules below are the desktop look; the phone block overrides them. Not carried over to the desktop (Agustín agreed):
-   the recovery card (the call stays in the hero line), the glass nav pill, glows under calendar chips, 24-28 px corners
+   the coach card (the call stays in the hero line), the glass nav pill, glows under calendar chips, 24-28 px corners
    (16 there). */
 html:not([data-theme="dark"]):has(#home.active) {
   --paper: #eceeeb; --sheet: #fbfcfa; --sheet2: #eef1ed; --rule: #dfe3de; --hi: #ffffff; --today-end: #fbfcfa; --track: #e2e6e1;
@@ -153,7 +153,7 @@ b { font-weight: 650; }
 /* ...but on the home screens halfway between that heavy condensed voice and a wide semibold (Nov 12, 11:18 pm, Agustín
    picked 80% / 720 from a side-by-side of 100/620, 80/720 and 68/800). The rides list is the phone's (.rl-s), the table
    the desktop's (#ride-table td: its date and name columns stay text); each is hidden on the other layout. */
-#home :is(.stat .v, .hs .v, .cal-num, .wo-meta .n, .d-meta .n, .hero-nums .v, .rc-v, .rl-s .v, #ride-table td) {
+#home :is(.stat .v, .hs .v, .cal-num, .wo-meta .n, .d-meta .n, .hero-nums .v, .rl-s .v, #ride-table td) {
   font-family: var(--num); font-stretch: 80%; font-weight: 720; letter-spacing: -0.01em; font-variant-numeric: tabular-nums;
 }
 #home #ride-table td:nth-child(2) { font-family: Archivo, system-ui, sans-serif; font-stretch: 100%; font-weight: 600; letter-spacing: -0.01em; }
@@ -348,12 +348,12 @@ html:has(#home.active) .devpop-foot { border-top: none; margin: 6px 8px 0; paddi
 .import-row { margin-top: 14px; display: flex; gap: 12px; align-items: center; font-size: 13.5px; }
 .import-row button, .import-row .btn, .import-row label { border-color: transparent; background: var(--sheet2); }
 
-/* rider overview (Agustín, Nov 13): one card of four tiles under the hero, each a label on top, the number, one small
-   visual (recovery bar, week dots, form scale, FTP trend) and a line under it; markup: overviewHtml() in js/today.js.
-   The phone shows the recovery as a card with a ring above three tiles (phone block). */
-.overview.stats { gap: 0; background: var(--sheet); border: none; border-radius: 16px; margin: 16px 0 28px; box-shadow: var(--card-shadow); }
+/* rider overview (Agustín, Nov 13): one card of three tiles under the hero, each a label on top, the number, one small
+   visual (week dots, form scale, FTP trend) and a line under it; markup: overviewHtml() in js/today.js. The Recovery
+   tile left Nov 28 (no more WHOOP). The phone shows the daily coach's call as a card above the tiles (phone block). */
+.overview.stats { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; background: var(--sheet); border: none; border-radius: 16px; margin: 16px 0 28px; box-shadow: var(--card-shadow); }
 .overview:empty { display: none; }
-.rec-card { display: none; } /* phone only (phone block) */
+.coach-card { display: none; } /* phone only (phone block) */
 .overview > .stat { position: relative; }
 .overview.stats > .stat.ov2 { border: none; display: flex; flex-direction: column; gap: 6px; padding: 16px 20px 16px; }
 .overview.stats > .stat:nth-child(n + 2) { box-shadow: inset 1px 0 0 color-mix(in srgb, var(--rule) 70%, transparent); }
@@ -366,10 +366,6 @@ html:has(#home.active) .devpop-foot { border-top: none; margin: 6px 8px 0; paddi
 .ov2 .os b { font-family: var(--num); font-stretch: 80%; font-weight: 720; font-size: 14px; color: var(--ink); }
 .ov2 .os b.up { color: var(--good); }
 .ov2 .none { font-family: Archivo, system-ui, sans-serif; font-stretch: 100%; font-size: 22px; font-weight: 600; color: var(--muted); }
-.ov-bar { height: 6px; border-radius: 3px; background: var(--sheet2); overflow: hidden; margin-top: 4px; }
-.ov-bar i { display: block; height: 100%; border-radius: 3px; background: var(--good); }
-.ov-bar.yellow i { background: var(--warn); }
-.ov-bar.red i { background: var(--bad); }
 /* this week, Monday to Sunday: a ring in the planned workout's color, filled once ridden; strength / rest = a small dot */
 .ov-week { display: flex; justify-content: space-between; margin-top: 2px; max-width: 220px; }
 .wd { display: flex; flex-direction: column; align-items: center; gap: 3px; }
@@ -1070,16 +1066,11 @@ html:has(#home.active) #log-body { background: var(--sheet); border-radius: 14px
 .prof-tip .pt-time { font-variant-numeric: tabular-nums; font-weight: 650; }
 .prof-tip .pt-time span { color: var(--inv-muted); font-weight: 500; }
 @media (prefers-reduced-motion: reduce) { .prof-hover .profile [data-i], .prof-tip { transition: none; } }
-.hero-rec { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; font-size: 15px; line-height: 1.45; color: var(--muted); }
-.hero-rec > span:first-of-type:not(.rdot), .hero-rec .rdot + span { flex: 1 1 220px; min-width: 0; }
-.hero-rec .rdot { margin-top: -1px; }
-.hero-rec .tag { margin-right: 6px; }
-.hero-rec button { border-color: transparent; background: color-mix(in srgb, var(--sheet) 70%, transparent); }
-.rdot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--good); }
-.rdot.yellow { background: var(--warn); }
-.rdot.red { background: var(--bad); }
+.hero-coach { display: flex; align-items: center; margin-top: 14px; font-size: 15px; line-height: 1.45; color: var(--muted); }
+.hero-coach > span { flex: 1 1 220px; min-width: 0; }
+.hero-coach .tag { margin-right: 6px; }
 .hero.nowo { color: var(--sheet); background: linear-gradient(180deg, rgba(255,255,255,.12) 0%, rgba(255,255,255,0) 22%), var(--ink); }
-.hero.nowo .hero-top, .hero.nowo .hero-desc, .hero.nowo .hero-rec { color: var(--inv-muted); }
+.hero.nowo .hero-top, .hero.nowo .hero-desc, .hero.nowo .hero-coach { color: var(--inv-muted); }
 .hero.nowo .hero-top b, .hero.nowo .hero-name { color: var(--sheet); }
 .hero.nowo .primary { background: var(--sheet); border-color: var(--sheet); color: var(--ink); }
 .hero.nowo .primary:hover { background: var(--hi); }
@@ -1255,19 +1246,8 @@ a[data-open-settings] { color: var(--ink); font-weight: 650; text-decoration: un
 /* ERG effort: shown only when it isn't 100% (UX roadmap item 7); a status, not a button */
 .t-pct { position: absolute; top: 12px; right: 16px; font-size: 20px; font-weight: 800; padding: 1px 10px; border-radius: 4px; color: var(--sheet); background: var(--ink); }
 
-/* WHOOP recovery */
-.rz.green { color: var(--good); }
-.rz.yellow { color: var(--warn); }
-.rz.red { color: var(--bad); }
-.rec-advice { margin: 10px 2px 0; padding: 11px 16px; border-radius: var(--r); background: var(--sheet); border-left: 5px solid var(--good); display: flex; justify-content: space-between; align-items: center; gap: 14px; }
-.rec-advice.yellow { border-left-color: var(--warn); }
-.rec-advice.red { border-left-color: var(--bad); }
-.rec-advice p { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--muted); }
-.rec-advice p b { color: var(--ink); }
-.rec-advice .row-btns { flex-wrap: nowrap; flex-shrink: 0; }
-.rec-advice.stacked { flex-direction: column; align-items: stretch; gap: 6px; }
+/* the daily coach's call (Calendar day detail; hero line via .hero-coach) */
 .coach-call { margin: 8px 2px 0; font-size: 14.5px; line-height: 1.5; color: var(--ink); }
-.rec-advice .coach-call { margin: 0; color: var(--ink); }
 .coach-call .tag { margin-right: 6px; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1523,7 +1503,7 @@ html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent;
   .wo-info { grid-template-columns: minmax(0, 1fr); }
   .wo-facts { padding-top: 10px; gap: 8px; }
   .wo-facts .f { grid-template-columns: 88px 1fr; }
-  /* today hero: text, chart, recovery line, then the buttons across the bottom */
+  /* today hero: text, chart, then the buttons across the bottom */
   #today { margin-bottom: 14px; }
   .hero { display: flex; flex-direction: column; padding: 20px 20px 18px; border-radius: 28px;
     background:
@@ -1537,10 +1517,7 @@ html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent;
   .hero-main { display: contents; }
   .hero-text { order: 1; flex: none; }
   .hero-prof { order: 2; height: 72px; margin-top: 16px; }
-  .hero-rec { order: 3; margin-top: 12px; font-size: 14px; }
-  .hero .hero-rec { display: none; } /* the call lives in the recovery card */
-  .hero-rec .rdot { align-self: flex-start; margin-top: 7px; }
-  .hero-rec .row-btns { flex-wrap: wrap; }
+  .hero .hero-coach { display: none; } /* the call lives in the coach card */
   .hero-btns { order: 4; flex: none; flex-direction: row; margin-top: 14px; }
   .hero-top { justify-content: space-between; font-size: 13px; }
   .hero-top span::before { content: none; }
@@ -1577,20 +1554,19 @@ html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent;
   .hero.done .hero-prof { display: none; }
   .hero.done .hero-btns { flex: none; }
   .hero.done .hero-btns button { flex: 1 1 0; height: 48px; padding: 0 12px; }
-  /* overview: the recovery card with a ring on top, then This week / Form / FTP as one card (one shadow for the joined
+  /* overview: the coach card on top, then This week / Form / FTP as one card (one shadow for the joined
      tiles, no seams); the tiles are the desktop's, smaller, and the week has no day letters (too crowded, Agustín) */
   .overview.stats { grid-template-columns: repeat(3, minmax(0, 1fr)); background: transparent; border-radius: 0; margin: 22px 0 18px; box-shadow: none; filter: var(--card-drop); }
-  .overview > .rec-card { order: -1; grid-column: 1 / -1; margin-bottom: 12px; }
-  .overview.stats > .stat.rec-tile { display: none; } /* beats the tiles' display: flex */
-  .overview.stats > .stat:not(.rec-tile):nth-child(n) { background: var(--sheet); padding: 14px 12px 14px 14px; gap: 5px; box-shadow: none; }
-  .overview.stats > .stat:nth-child(2) { border-radius: 24px 0 0 24px; }
-  .overview.stats > .stat:nth-child(4) { border-radius: 0 24px 24px 0; }
+  .overview > .coach-card { order: -1; grid-column: 1 / -1; margin-bottom: 12px; }
+  .overview.stats > .stat:nth-child(n) { background: var(--sheet); padding: 14px 12px 14px 14px; gap: 5px; box-shadow: none; }
+  .overview.stats > .stat:nth-child(1) { border-radius: 24px 0 0 24px; }
+  .overview.stats > .stat:nth-child(3) { border-radius: 0 24px 24px 0; }
   .ov2 .ol { font-size: 12.5px; }
   .overview .ov2 .v { font-size: 25px; white-space: nowrap; }
   .overview .ov2 .v .of { font-size: 14px; }
   .ov2 .os { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .overview .info { right: 8px; }
-  .overview > .stat:nth-child(n+3) .tip { left: auto; right: -8px; }
+  .overview > .stat:nth-child(n+2) .tip { left: auto; right: -8px; }
   .ov-week { align-items: flex-start; margin-top: 6px; padding-right: 4px; max-width: none; }
   .wd { gap: 4px; width: 10px; }
   .wd i { width: 10px; height: 10px; }
@@ -1601,25 +1577,10 @@ html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent;
   .ov-form .mk { width: 11px; height: 11px; }
   .ov-ftp { height: 20px; margin-top: 4px; margin-right: 4px; }
   .ov-ftp i { right: -4px; width: 8px; height: 8px; }
-  .rec-card { display: flex; align-items: center; gap: 16px; padding: 16px 18px; background: var(--sheet); border-radius: 24px; }
-  .rc-ring { position: relative; width: 64px; height: 64px; flex: none; }
-  .rec-ring { width: 64px; height: 64px; transform: rotate(-90deg); overflow: visible; display: block; }
-  .rec-ring circle { fill: none; stroke-width: 5; }
-  .rec-ring .trk { stroke: color-mix(in srgb, var(--ink) 8%, transparent); }
-  /* no glow on the ring (Agustín, Nov 13: phone glow only on the hero and the calendar day detail) */
-  .rec-ring .arc { stroke: var(--good); stroke-linecap: round; }
-  .rec-ring.yellow .arc { stroke: var(--warn); }
-  .rec-ring.red .arc { stroke: var(--bad); }
-  .rc-v { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 21px; }
-  .rc-v small { font-size: 11px; font-weight: 500; color: var(--muted); margin: 3px 0 0 1px; }
-  .rc-v .none { font-family: Archivo, system-ui, sans-serif; font-size: 12px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
-  .rc-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-  .rc-l, .rc-sub { font-size: 12.5px; color: var(--muted); }
-  .rc-sub:empty { display: none; }
-  .rc-call { display: flex; flex-direction: column; gap: 8px; font-size: 15px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; }
-  .rc-call .rdot { display: none; }
-  .rc-call .coach-call { margin: 0; font-weight: 500; }
-  .rc-call .row-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  /* coach card (Nov 28, replaced the recovery ring): the daily coach's call, text only */
+  .coach-card { display: flex; flex-direction: column; gap: 4px; padding: 16px 18px; background: var(--sheet); border-radius: 24px; }
+  .cc-l { font-size: 12.5px; color: var(--muted); }
+  .cc-t { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; }
 
   .seg-tg { display: flex; background: var(--sheet2); }
   .seg-tg button { flex: 1; padding: 9px 10px; }
@@ -1634,8 +1595,6 @@ html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent;
   .day.nowo:hover { background: var(--hi); }
   .d-name { font-size: 14px; }
   .d-meta, .d-done, .d-missed { font-size: 12.5px; }
-  .rec-advice { flex-direction: column; align-items: stretch; }
-  .rec-advice .row-btns { flex-wrap: wrap; }
   .cal-layout { grid-template-columns: 1fr; gap: 14px; }
   .cal-head h3 { flex: 1; margin-right: 0; font-size: 25px; }
   .cal-head #cal-today { padding: 0 15px; }

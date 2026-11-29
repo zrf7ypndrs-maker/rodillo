@@ -1,12 +1,12 @@
-// Today and Calendar (js/today.js): the pure pieces (day facts, card and hero markup, the WHOOP recovery call).
+// Today and Calendar (js/today.js): the pure pieces (day facts, card and hero markup, the daily coach's call).
 // renderOverview / renderHero / renderWeek / renderCalendar are DOM code, checked by the smoke test (seeded week,
 // fixed clock). Uses the real coach library in workouts/.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  dayInfo, workoutColor, dayCardHtml, rideStatsHtml, complianceLine, heroDoneBody, heroNums, heroRecovery, recoveryAdvice,
-  coachDecision, DECISION_LABEL, isHard, recZone, whoopDay, fmtHours, BIKE_ICO, overviewHtml, calGridHtml, calDayHtml,
+  dayInfo, workoutColor, dayCardHtml, rideStatsHtml, complianceLine, heroDoneBody, heroNums, heroCoach, coachCardHtml,
+  coachDecision, DECISION_LABEL, planDone, fmtHours, BIKE_ICO, overviewHtml, calGridHtml, calDayHtml,
 } from '../js/today.js';
 import { woMeta } from '../js/profile.js';
 import { flatten, totalDuration, estimateTSS, mainSet, isTrack } from '../js/engine/workout.js';
@@ -37,7 +37,6 @@ const v = {
     ride('2026-11-17T1830', { name: 'VO2', workoutId: 'vo2-30-15', tss: 72 }),
     { ...ride('2026-11-16T1000', { workoutId: 'z2-60' }), demo: true },
   ],
-  whoop: { '2026-11-18': { recovery: 25 } },
   settings: { ...DEFAULT_SETTINGS, ftp: 250, riderKg: 80 },
   today: '2026-11-18',
   gradeHex: (g) => `grade(${g})`, zoneHex: (f) => `zone(${+f.toFixed(3)})`,
@@ -156,63 +155,44 @@ assert.ok(!isTrack(flatten(mixed)));
 assert.deepEqual(nums(mixed).map(([, l]) => l), ['Time'], 'part slope: no TSS estimate');
 ok('hero numbers: main set watts, time, TSS; no TSS with slope parts; nothing for slope workouts');
 
-// ---- WHOOP recovery and the coach's call
-assert.deepEqual([100, 67, 66, 34, 33, 0].map(recZone), ['green', 'green', 'yellow', 'yellow', 'red', 'red']);
-assert.equal(whoopDay('2026-11-18', v).recovery, 25);
-assert.equal(whoopDay('2026-11-18', { ...v, whoop: null }), undefined);
-assert.equal(isHard(null), false);
-assert.equal(isHard(ss), true, 'threshold tag');
-assert.equal(isHard(vo2), true, 'vo2 tag');
-assert.equal(isHard(W('z2-60')), false);
-assert.equal(isHard({ steps: [{ dur: 120, power: 0.9 }] }), true, '2 min at 88%+ without tags');
-assert.equal(isHard({ steps: [{ dur: 119, power: 1.2 }] }), false, 'shorter is not');
-ok('recovery zones, WHOOP day, hard sessions (tags or 2 min at 88%+)');
-
+// ---- the daily coach's call (WHOOP recovery left the app Nov 28)
 assert.equal(coachDecision('2026-11-18', v), '');
 assert.equal(coachDecision('2026-11-25', v), '', 'no reason, nothing to show');
 assert.equal(coachDecision('2026-11-19', v), '<p class="coach-call"><span class="tag coach">coach &middot; Rest instead</span> Legs &amp; lungs need a day.</p>');
 assert.match(coachDecision('2026-11-24', v), /coach &middot; Coach<\/span> Odd one\./, 'an unknown action is just "Coach"');
 assert.deepEqual(Object.keys(DECISION_LABEL), ['kept', 'scaled', 'swapped', 'moved', 'rest']);
-const at = (key, rec, x = {}) => ({ ...dayInfo(key, { ...v, rows: [], whoop: { [key]: { recovery: rec } } }), ...x });
-const vw = (key, rec) => ({ ...v, rows: [], whoop: rec == null ? {} : { [key]: { recovery: rec } } });
-const advice = (key, rec, x) => recoveryAdvice(at(key, rec, x), vw(key, rec));
-assert.match(advice('2026-11-18', 20), /class="rec-advice red"><p>Hard session on a red recovery day/);
-assert.deepEqual([...advice('2026-11-18', 20).matchAll(/data-rec="(.*?)"/g)].map((m) => m[1]), ['swap', '0.9']);
-assert.deepEqual([...advice('2026-11-16', 20).matchAll(/data-rec="(.*?)"/g)].map((m) => m[1]), ['0.95'], 'red, easy day');
-assert.deepEqual([...advice('2026-11-18', 50).matchAll(/data-rec="(.*?)"/g)].map((m) => m[1]), ['0.97'], 'yellow, hard day');
-assert.match(advice('2026-11-16', 50), /Green light: ride as planned\./, 'yellow, easy day');
-assert.match(advice('2026-11-18', 80), /class="rec-advice green"><p>Green light: ride as planned\.<\/p><\/div>/);
-assert.equal(advice('2026-11-18', 20, { done: { name: 'x' } }), '', 'already ridden');
-assert.equal(advice('2026-11-20', 20), '', 'no workout');
-assert.equal(recoveryAdvice(null, v), '');
-assert.equal(advice('2026-11-18', null), '', 'no recovery, no decision');
-assert.match(recoveryAdvice(at('2026-11-19', null), vw('2026-11-19', null)), /^<p class="coach-call">/, 'no recovery: the decision alone');
-assert.match(recoveryAdvice(at('2026-11-19', 20), vw('2026-11-19', 20)), /^<div class="rec-advice red stacked"><p class="coach-call">/, 'the coach already decided: no second adjustment');
-ok('recovery advice: red / yellow / green by session, buttons, the coach\'s decision wins');
+ok("coach's decision: label by action, nothing without a reason");
 
-const hero = (key, rec, x) => heroRecovery(at(key, rec, x), vw(key, rec));
-assert.equal(hero('2026-11-18', null), '', 'no WHOOP, no decision: nothing');
-assert.match(hero('2026-11-18', 20), /^<div class="hero-rec"><span class="rdot red"><\/span><span>Hard session on a red recovery day.*<\/span><span class="row-btns"><button[^>]*data-rec="swap".*data-rec="0\.9".*<\/button><\/span><\/div>$/s);
-assert.equal(hero('2026-11-18', 80), '<div class="hero-rec"><span class="rdot green"></span><span>Green light: ride as planned.</span></div>');
-assert.equal(hero('2026-11-18', 20, { done: { name: 'x' } }), '', 'already ridden: no call');
-assert.equal(hero('2026-11-19', null), '<div class="hero-rec"><span><span class="tag coach">coach &middot; Rest instead</span> Legs &amp; lungs need a day.</span></div>');
-assert.match(hero('2026-11-19', 50), /^<div class="hero-rec"><span class="rdot yellow"><\/span><span><span class="tag coach">/);
-ok('hero recovery line: the call with its zone dot and buttons, the coach\'s decision, nothing once ridden');
+const hero = (key, x = {}) => heroCoach({ ...dayInfo(key, v), ...x }, v);
+assert.equal(hero('2026-11-18'), '', 'no decision: nothing');
+assert.equal(hero('2026-11-19'), '<div class="hero-coach"><span><span class="tag coach">coach &middot; Rest instead</span> Legs &amp; lungs need a day.</span></div>');
+assert.match(hero('2026-11-19', { done: { name: 'x' } }), /Legs &amp; lungs/, 'stays once ridden');
+assert.equal(coachCardHtml('2026-11-19', v), '<div class="coach-card"><div class="cc-l">Coach &middot; Rest instead</div><p class="cc-t">Legs &amp; lungs need a day.</p></div>');
+assert.match(coachCardHtml('2026-11-24', v), /Coach &middot; Today<\/div>/, 'an unknown action');
+assert.equal(coachCardHtml('2026-11-25', v), '', 'no reason: no card');
+assert.equal(coachCardHtml('2026-11-18', { ...v, plan: null }), '', 'no plan');
+ok('hero coach line and the phone coach card: text only, nothing without a decision');
 
-// ---- overview tiles (desktop four tiles; phone three plus the recovery card, which css pulls to the top)
+// planned rides done as planned, last 4 weeks: Nov 16 z2-60 only as a demo ride (not done), Nov 17 VO2 ridden (done),
+// Nov 18 today with only a free ride (still open, left out), optional Nov 15 left out
+assert.deepEqual(planDone(new Date(2026, 10, 18, 9), v), { done: 1, planned: 2 });
+assert.deepEqual(planDone(new Date(2026, 10, 18, 9), { ...v, rows: [...v.rows, ride('2026-11-18T1800', { workoutId: 'sweetspot-3x12' })] }), { done: 2, planned: 3 }, 'today counts once ridden');
+assert.deepEqual(planDone(new Date(2026, 10, 18, 9), v, 2), { done: 1, planned: 1 }, 'window');
+assert.deepEqual(planDone(new Date(2026, 10, 18, 9), { ...v, plan: null }), { done: 0, planned: 0 });
+ok('plan done: as planned only, optional days and an open today left out');
+
+// ---- overview tiles (three tiles; the phone adds the coach card, which css pulls to the top)
 const now = new Date(2026, 10, 18, 9, 0);
 const ov = overviewHtml(now, false, v), ovPhone = overviewHtml(now, true, v);
 const tiles = (h) => [...h.matchAll(/<div class="ol">(.*?)<\/div><div class="v">(.*?)<\/div>/g)].map((m) => [m[1], m[2].replace(/<[^>]+>/g, '').replace(/&middot;/g, '·').replace(/\s+/g, ' ').trim()]);
 const tileOf = (h, l) => tiles(h).find(([x]) => x === l)?.[1];
-assert.deepEqual(tiles(ov).map(([l]) => l), ['Recovery', 'This week', 'Form', 'FTP']);
-assert.deepEqual(tiles(ovPhone).map(([l]) => l), ['Recovery', 'This week', 'Form', 'FTP'], 'the phone hides the recovery tile with css');
-assert.match(ov, /<span class="rz red">25%<\/span>/);
-assert.match(ov, /<div class="ov-bar red"><i style="width:25%"><\/i><\/div>/);
-assert.doesNotMatch(ov, /rec-card/, 'desktop: no recovery card');
-assert.match(ovPhone, /<div class="rec-card">.*<span class="rc-v">25<small>%<\/small><\/span>/s);
-assert.match(ovPhone, /<svg class="rec-ring red".*stroke-dasharray="42\.4 169\.6"/s, 'ring a quarter full');
-assert.doesNotMatch(ovPhone, /rc-call/, 'ridden today: no call');
-assert.match(overviewHtml(now, true, { ...v, rows: v.rows.slice(1) }), /<div class="rc-call"><span class="rdot red"><\/span><span>Hard session/, "the hero's recovery call, in the card");
+assert.deepEqual(tiles(ov).map(([l]) => l), ['This week', 'Form', 'FTP']);
+assert.deepEqual(tiles(ovPhone).map(([l]) => l), ['This week', 'Form', 'FTP']);
+assert.doesNotMatch(ov + ovPhone, /Recovery|WHOOP|rec-/, 'no recovery anywhere');
+assert.doesNotMatch(ovPhone, /coach-card/, 'no decision today: no card');
+const vDec = { ...v, plan: { ...v.plan, daily: { '2026-11-18': { action: 'scaled', reason: 'Ride it at 97%.' } } } };
+assert.match(overviewHtml(now, true, vDec), /<div class="coach-card"><div class="cc-l">Coach &middot; Adjusted<\/div><p class="cc-t">Ride it at 97%\.<\/p><\/div>$/, 'phone: the card, last');
+assert.doesNotMatch(overviewHtml(now, false, vDec), /coach-card/, 'desktop: the call stays in the hero line');
 const real = v.rows.filter((r) => !r.demo).map((r) => r.summary);
 const wk = ['16', '17', '18', '19', '20', '21', '22'].map((d) => `2026-11-${d}`);
 const planSec = wk.filter((k) => W(v.plan.days[k]) && !v.plan.optional.includes(k)).reduce((a, k) => a + totalDuration(W(v.plan.days[k])), 0);
@@ -231,9 +211,7 @@ assert.equal(tileOf(ovPhone, 'FTP'), '250 W');
 assert.match(ovPhone, /<div class="os">3\.1 W\/kg<\/div>/);
 assert.match(ov, /<b class="up">\+10 W<\/b> since Nov 17/, 'FTP change since the oldest ride in 90 days (the FTP it was ridden at)');
 assert.match(overviewHtml(now, false, { ...v, settings: { ...v.settings, ftp: 240 } }), /same since Nov 17/);
-const ovNone = overviewHtml(now, false, { ...v, whoop: null, rows: [] });
-assert.match(ovNone, /<span class="none">Off<\/span>.*<div class="os">no WHOOP<\/div>/s, 'no WHOOP connected');
-assert.match(overviewHtml(now, true, { ...v, whoop: {}, rows: [] }), /<span class="none">Not yet<\/span>.*not scored yet/s, 'WHOOP, no score today');
+const ovNone = overviewHtml(now, false, { ...v, rows: [] });
 assert.equal(tileOf(ovNone, 'This week'), `0:00 / ${fmtHours(planSec)}`);
 assert.doesNotMatch(ovNone, /ov-ftp/, 'no ride with an FTP: no FTP line');
 assert.equal(tileOf(overviewHtml(now, false, { ...v, plan: null, rows: [] }), 'This week'), '0:00', 'no plan: no planned hours');
@@ -248,7 +226,7 @@ for (let hr = 0; hr < 24; hr++) {
     assert.equal(xs.at(-1), 200, 'the line ends at today, on the right edge');
   }
 }
-ok('overview tiles: recovery tile / phone card, this week done vs planned and its dots, form vs stats.js, FTP and its change');
+ok('overview tiles: three tiles and the phone coach card, this week done vs planned and its dots, form vs stats.js, FTP and its change');
 
 // ---- Calendar: month grid and the selected day's detail
 const grid = (ym, sel = '2026-11-18', x = v) => calGridHtml(ym, sel, x).split('<div class="cal-cell ').slice(1).map((c) => ({
@@ -281,7 +259,7 @@ assert.ok(tday.startsWith(`<h3>Wednesday, November 18</h3><div class="cal-wo"><d
 assert.match(tday, /<svg class="profile" viewBox="0 0 600 60" /);
 assert.match(tday, /<p><b>Coach:<\/b> Steady &lt;not&gt; heroic\.<\/p>/);
 assert.match(tday, /<button class="primary small" data-startday="2026-11-18">Start<\/button>/);
-assert.match(tday, /WHOOP: recovery <b class="rz red">25%<\/b>/);
+assert.doesNotMatch(tday, /WHOOP|recovery/i, 'no WHOOP line (Nov 28)');
 assert.match(tday, /&#10003; <b>Free &lt;ride&gt;<\/b> &middot; 1:00:00 &middot; TSS 15.*data-ride="2026-11-18T0715"/s, 'other rides that day, with See ride');
 const dn = det('2026-11-17');
 assert.match(dn, /<span class="ok">Done\.<\/span> VO2max 30\/15 x 3 sets<\/div>/);
@@ -299,7 +277,7 @@ const hrOnly = det('2026-12-01', { ...v, rows: [ride('2026-12-01T1000', { name: 
 assert.match(hrOnly, /TSS 40 \(from HR\) &middot; HR 130/);
 assert.doesNotMatch(hrOnly, /NP/);
 assert.match(det('2026-11-17', { ...v, rows: [ride('2026-11-17T1830', { workoutId: 'vo2-30-15', compliance: { avg: 99, min: 98, reps: 30 }, start: '2026-11-17T18:30:00' })] }), /All 30 reps on target\. Ridden at /);
-ok("day detail: plan with coach note and Start, done result first, missed, rest with the coach's call, strength, nothing, WHOOP, other rides");
+ok("day detail: plan with coach note and Start, done result first, missed, rest with the coach's call, strength, nothing, other rides");
 
 assert.deepEqual([0, 29, 31, 3600, 5399, 36000].map(fmtHours), ['0:00', '0:00', '0:01', '1:00', '1:30', '10:00']);
 assert.match(BIKE_ICO, /^<svg class="bike-ico"[^]*<g class="crank">[^]*<\/svg>$/);

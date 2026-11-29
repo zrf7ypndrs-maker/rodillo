@@ -4,7 +4,7 @@
 //   npm run visual -- --only ride  only scenes whose name contains "ride" (any number of --only)
 // Every home tab (and a few states of them), every panel, the builder, the ride page and the ride screen (ERG, slope,
 // paused, a real climb, a free ride; the phone's list view and ··· sheet), at desktop 1280 and phone 390, light and
-// dark. Fixed clock (Wed Nov 18 2026, 9:00), seeded rides, plan, WHOOP and workouts, seeded Math.random (demo trainer noise), no network, CSS animations and transitions finished
+// dark. Fixed clock (Wed Nov 18 2026, 9:00), seeded rides, plan and workouts, seeded Math.random (demo trainer noise), no network, CSS animations and transitions finished
 // before each shot (Playwright animations: 'disabled'), caret hidden. Captures run one at a time: real-time animations
 // lag under load. Exit 1 on any differing pixel; diff images (changed pixels red over a faded copy) go to .visual/diff.
 import http from 'node:http';
@@ -45,7 +45,7 @@ const PLAN = {
   days: { '2026-11-16': 'z2-60', '2026-11-17': 'vo2-30-15', '2026-11-18': 'sweetspot-3x12', '2026-11-19': 'rest', '2026-11-20': 'strength', '2026-11-21': 'sim-rolling-45', '2026-11-22': 'z2-90' },
   optional: ['2026-11-22'],
   notes: { '2026-11-18': 'Steady, not heroic.' },
-  daily: { '2026-11-19': { action: 'rest', reason: 'Legs need a day.' } },
+  daily: { '2026-11-18': { action: 'kept', reason: 'Ride it as written. If rep 1 is a fight, drop effort 2-3% with the left shifter.' }, '2026-11-19': { action: 'rest', reason: 'Legs need a day.' } },
 };
 const rideAt = (d, x) => ({ id: `${d.toLocaleDateString('en-CA')}T${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`, start: d.toISOString(), ftp: 250, ...x });
 const VO2 = rideAt(new Date(2026, 10, 17, 18, 30), { name: 'VO2max 30/15 x 3 sets', workoutId: 'vo2-30-15', tags: ['vo2'], durSec: 3300, np: 210, avgP: 180, if: 0.84, kj: 600, tss: 72, avgHr: 150, maxHr: 178, compliance: { avg: 97, min: 93, reps: 30 } });
@@ -60,7 +60,6 @@ const OLDER = Array.from({ length: 14 }, (_, i) => {
   });
 });
 const FREE = rideAt(new Date(2026, 10, 18, 7, 15), { name: 'Free ride', tags: [], durSec: 1200, np: 150, avgP: 140, if: 0.6, tss: 15, avgHr: 120 });
-const WHOOP = { '2026-11-17': { recovery: 70 }, '2026-11-18': { recovery: 25 }, '2026-11-19': { recovery: 55 } };
 const MINE = { version: 1, deleted: {}, workouts: [
   { id: 'mine-v-tempo', name: 'My tempo', description: 'Built in the app.', tags: [], updatedAt: '2026-11-01T10:00:00Z', steps: [{ dur: 300, power: 0.5 }, { dur: 600, power: 0.88 }, { dur: 300, power: 0.5 }] },
   { id: 'mine-v-hills', name: 'My hills', description: 'Slope, built in the app.', tags: [], updatedAt: '2026-11-10T10:00:00Z', steps: [{ dur: 300, grade: 0 }, { dur: 600, grade: 5 }] },
@@ -79,7 +78,7 @@ function rideDoc() {
   doc.summary.id = VO2.id;
   return doc;
 }
-const GH = { 'index.json': { rides: [VO2, ...OLDER] }, 'whoop/daily.json': { days: WHOOP }, 'workouts/mine.json': MINE, [`rides/2026/${VO2.id}.json`]: rideDoc() };
+const GH = { 'index.json': { rides: [VO2, ...OLDER] }, 'workouts/mine.json': MINE, [`rides/2026/${VO2.id}.json`]: rideDoc() };
 
 // before any page script: theme, sign-in, the cached copies of rodillo-data (so the first draw has them), and a
 // seeded Math.random (mulberry32) so the demo trainer's noise and the launch puffs are the same every run
@@ -92,7 +91,6 @@ function seed([theme, gh, signedOut]) {
   if (signedOut) return;
   localStorage.setItem('rodillo.sync', JSON.stringify({ token: 'visual-token' }));
   localStorage.setItem('rodillo.remoteIndex', JSON.stringify(gh['index.json'].rides));
-  localStorage.setItem('rodillo.whoop', JSON.stringify(gh['whoop/daily.json'].days));
 }
 
 async function context(look, { index = GH['index.json'].rides, clock = 'fixed', at = NOW, signedOut = false } = {}) {
