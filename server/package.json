@@ -11,8 +11,9 @@
     "test": "node --test --test-reporter=spec test/unit.mjs test/worker.mjs",
     "typecheck": "tsc -p . && tsc -p public",
     "schema": "node tools/auth-schema.mjs --check",
-    "build": "wrangler deploy --dry-run --outdir .tmp/build",
-    "dev": "wrangler dev"
+    "build": "node tools/site.mjs && wrangler deploy --dry-run --outdir .tmp/build",
+    "dev": "node tools/site.mjs && wrangler dev",
+    "site": "node tools/site.mjs"
   },
   "dependencies": {
     "better-auth": "^1.7.29"

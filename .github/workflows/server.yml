@@ -1,5 +1,7 @@
-# Tests and deploys the rodillo-api Worker (server/) on every push to `launch` that touches it.
-# main's Deploy workflow (pages.yml) is untouched and keeps serving today's app.
+# Tests and deploys the rodillo-api Worker (server/) on every push to `launch` that touches it or the app.
+# Since session 2 the Worker also serves the app: the deploy copies the app's files into server/.site, stamps the
+# copy with tools/stamp.mjs (cache busting) and uploads it as the Worker's static assets (server/tools/site.mjs).
+# The copy is never committed. main's Deploy workflow (pages.yml) is untouched and keeps serving today's app.
 #
 # Needs these repository secrets (Settings > Secrets and variables > Actions), never in the code:
 #   CLOUDFLARE_API_TOKEN   Workers Scripts, D1 and R2 edit, for this Cloudflare account only
@@ -13,7 +15,9 @@ name: Server
 on:
   push:
     branches: [launch]
-    paths: ['server/**', '.github/workflows/server.yml']
+    # server/tools/site.mjs APP_FILES, plus the stamp tool and this file
+    paths: ['server/**', '.github/workflows/server.yml', 'index.html', 'whoop.html', 'privacy.html', 'manifest.webmanifest',
+      'css/**', 'js/**', 'fonts/**', 'icons/**', 'workouts/**', 'plans/**', 'sounds/**', 'tools/stamp.mjs']
   workflow_dispatch:
 
 permissions:
@@ -46,8 +50,32 @@ jobs:
       - name: Test (local D1 and a fake Google, in workerd)
         run: npm test
 
+  # The app's own checks, as pages.yml runs them on main: a red app never reaches the Worker either.
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type check
+        run: npm run typecheck
+      - name: Test with coverage floor
+        run: npm run coverage
+      - name: Browser smoke test
+        run: npm run smoke
+
   deploy:
-    needs: test
+    needs: [test, app]
     if: github.ref == 'refs/heads/launch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -80,6 +108,11 @@ jobs:
           echo "All set."
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply rodillo --remote
+      - name: Build the static site (app + public/, stamped)
+        run: |
+          stamp=$(date -u +%Y%m%d%H%M)
+          echo "STAMP=$stamp" >> "$GITHUB_ENV"
+          node tools/site.mjs "$stamp"
       - name: Deploy the Worker with its secrets
         run: |
           f="$RUNNER_TEMP/secrets.json"
@@ -93,3 +126,13 @@ jobs:
             sleep 10
           done
           echo "::error::rodillo-api.zrf7ypndrs.workers.dev/api/health did not answer"; exit 1
+      - name: Check the root serves the app with this build's stamp
+        run: |
+          for i in 1 2 3 4 5 6; do
+            page=$(curl -fsS -H 'cache-control: no-cache' https://rodillo-api.zrf7ypndrs.workers.dev/ || true)
+            if echo "$page" | grep -q "js/app.js?v=$STAMP" && echo "$page" | grep -q "css/app.css?v=$STAMP"; then
+              curl -fsS "https://rodillo-api.zrf7ypndrs.workers.dev/js/app.js?v=$STAMP" | grep -q "?v=$STAMP" && { echo "App live, build $STAMP"; exit 0; }
+            fi
+            sleep 10
+          done
+          echo "::error::The root does not serve build $STAMP"; exit 1

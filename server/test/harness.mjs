@@ -1,16 +1,23 @@
 // Runs the real Worker bundle locally: wrangler's own dry-run build, Miniflare (workerd) with a local D1, R2 and
-// the public/ assets, and a fake Google behind every outgoing fetch. No Cloudflare account, no network.
+// the assets a deploy serves (the stamped app plus public/, tools/site.mjs), and a fake Google behind every outgoing fetch. No Cloudflare account, no network.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Miniflare } from 'miniflare';
+import { SITE, buildSite } from '../tools/site.mjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 export const BASE = 'https://rodillo-api.zrf7ypndrs.workers.dev';
 const CLIENT_ID = 'test-client.apps.googleusercontent.com';
 
-/** wrangler deploy --dry-run: the exact bundle a deploy would upload. */
+/** The stamp the test site is built with (a deploy uses the time of the run). */
+export const STAMP = '202611291200';
+
+/** wrangler deploy --dry-run: the exact bundle a deploy would upload, after building the assets it serves. */
+let siteBuilt = false;
 export function build() {
+  if (!siteBuilt) buildSite(STAMP); // once per process: a second worker must not rebuild under a running one
+  siteBuilt = true;
   const out = path.join(root, '.tmp', 'build');
   const r = spawnSync(path.join(root, 'node_modules', '.bin', 'wrangler'), ['deploy', '--dry-run', '--outdir', out], {
     cwd: root, encoding: 'utf8', env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' },
@@ -90,7 +97,7 @@ export async function startWorker({ secrets = true } = {}) {
     compatibilityFlags: ['nodejs_compat'],
     d1Databases: { DB: 'rodillo-test' },
     r2Buckets: { RIDES: 'rodillo-rides-test' },
-    assets: { directory: path.join(root, 'public'), binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'auto-trailing-slash', not_found_handling: 'none' } },
+    assets: { directory: SITE, binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'auto-trailing-slash', not_found_handling: 'none' } },
     bindings: secrets ? {
       BETTER_AUTH_URL: BASE,
       BETTER_AUTH_SECRET: 'kQ7v2Lr9xW4tZ8mN3pB6cF1hJ5sD0gYa',

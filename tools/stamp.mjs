@@ -8,7 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+// STAMP_ROOT: stamp a copy somewhere else (server/tools/site.mjs stamps the app it copies into the Worker's assets).
+const root = path.resolve(process.env.STAMP_ROOT || path.join(path.dirname(new URL(import.meta.url).pathname), '..'));
 const stamp = process.argv[2] || new Date().toISOString().replace(/\D/g, '').slice(0, 12); // yyyymmddhhmm UTC
 
 const bust = (spec) => `${spec.replace(/\?v=[^'"]*$/, '')}?v=${stamp}`;

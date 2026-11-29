@@ -5,3 +5,4 @@ coverage/
 server/.tmp/
 server/.wrangler/
 server/.dev.vars
+server/.site/

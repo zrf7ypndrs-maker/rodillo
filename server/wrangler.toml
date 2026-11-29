@@ -26,10 +26,11 @@ migrations_dir = "migrations"
 binding = "RIDES"
 bucket_name = "rodillo-rides"
 
-# Static files (the /join page now, the whole app at cutover). Served before the Worker runs, free and unlimited;
-# /join finds public/join.html. Anything not found falls through to the Worker.
+# Static files: the whole app plus /join and the admin scripts, built into .site by tools/site.mjs (npm run site;
+# never committed). Served before the Worker runs, free and unlimited; / finds .site/index.html, /join join.html.
+# /admin and /api/* have no file, so they always reach the Worker. Anything else not found falls through too (404).
 [assets]
-directory = "public"
+directory = ".site"
 binding = "ASSETS"
 html_handling = "auto-trailing-slash"
 not_found_handling = "none"
