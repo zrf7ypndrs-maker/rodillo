@@ -18,7 +18,7 @@ BETTER_AUTH_URL = "https://rodillo-api.zrf7ypndrs.workers.dev"
 [[d1_databases]]
 binding = "DB"
 database_name = "rodillo"
-database_id = "00000000-0000-0000-0000-000000000000" # SET ME: Cloudflare > D1 > rodillo > Database ID
+database_id = "075df646-c7c0-4181-b801-53e2d9f7286c" # Cloudflare > D1 > rodillo (Eastern North America)
 migrations_dir = "migrations"
 
 # Ride files (FIT / JSON), one object per ride, keys under <user id>/.
