@@ -5,12 +5,17 @@
 //   /api/auth/*         Better Auth (Continue with Google, sessions)
 //   GET /api/invite     ?code=  -> { status, bound }  what /join shows before Google (counts failed tries)
 //   GET /api/health     -> { ok: true, missing: [secret names not set yet] }
-//   everything else     static files in public/ (the /join page and its font), served before the Worker runs
+//   /api/admin/*        invite admin, admins only, same-origin POSTs only (src/admin.js)
+//   GET /admin          the admin page for an admin, a plain "not allowed" page for everyone else (src/pages.js)
+//   everything else     static files, served before the Worker runs: the app (copied in at build time by
+//                       tools/site.mjs, stamped) with /join and the admin scripts from public/ on top
 //
 // Free plan rules: 10 ms CPU per request, no KV, D1 writes kept to what a request really changes.
 import { env as startupEnv } from 'cloudflare:workers';
 import { getAuth } from './auth.js';
 import { attemptKey, checkInvite } from './invites.js';
+import { adminApi, whoIs } from './admin.js';
+import { PAGE_HEADERS, adminPage, notAllowedPage } from './pages.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 
@@ -31,6 +36,9 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
 });
 
+/** Better Auth's session for a request's cookies (null when signed out). @param {Env} env */
+const sessionOf = (env) => (/** @type {Headers} */ headers) => getAuth(env).api.getSession({ headers });
+
 export default {
   /** @param {Request} req @param {Env} env */
   async fetch(req, env) {
@@ -39,6 +47,14 @@ export default {
     if (path === '/api/health') return json({ ok: true, missing: missingSecrets(env) });
     if (path.startsWith('/api/') && missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);
     if (path.startsWith('/api/auth/')) return getAuth(env).handler(req);
+    if (path.startsWith('/api/admin/')) return adminApi(req, env, { getSession: sessionOf(env) });
+    if (path === '/admin' || path === '/admin/') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'get_only' }, 405);
+      if (missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);
+      const who = await whoIs(env, req, sessionOf(env));
+      if (who?.role === 'admin') return new Response(adminPage(), { headers: PAGE_HEADERS });
+      return new Response(notAllowedPage({ signedIn: !!who, email: who?.email }), { status: who ? 403 : 401, headers: PAGE_HEADERS });
+    }
     if (path === '/api/invite' && req.method === 'GET') {
       const key = await attemptKey(req.headers.get('cf-connecting-ip'), env.BETTER_AUTH_SECRET);
       const { status, bound } = await checkInvite(env.DB, { input: url.searchParams.get('code'), key });
