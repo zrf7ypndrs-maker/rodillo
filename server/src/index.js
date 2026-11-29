@@ -1,11 +1,14 @@
 // @ts-check
-// rodillo-api: the Rodillo backend Worker (session 1 of the public launch: sign-in and invites).
+// rodillo-api: the Rodillo backend Worker (public launch: sign-in and invites, admin, the data API).
 //
 // Routes
 //   /api/auth/*         Better Auth (Continue with Google, sessions)
 //   GET /api/invite     ?code=  -> { status, bound }  what /join shows before Google (counts failed tries)
 //   GET /api/health     -> { ok: true, missing: [secret names not set yet] }
 //   /api/admin/*        invite admin, admins only, same-origin POSTs only (src/admin.js)
+//   /api/me, /api/rides*, /api/plan, /api/workouts, /api/mine, /api/notes
+//                       the rider's own data, signed in only; reads GET, writes same-origin POSTs (src/data.js,
+//                       server/API.md)
 //   GET /admin          the admin page for an admin, a plain "not allowed" page for everyone else (src/pages.js)
 //   everything else     static files, served before the Worker runs: the app (copied in at build time by
 //                       tools/site.mjs, stamped) with /join and the admin scripts from public/ on top
@@ -15,6 +18,7 @@ import { env as startupEnv } from 'cloudflare:workers';
 import { getAuth } from './auth.js';
 import { attemptKey, checkInvite } from './invites.js';
 import { adminApi, whoIs } from './admin.js';
+import { DATA_PATH, dataApi } from './data.js';
 import { PAGE_HEADERS, adminPage, notAllowedPage } from './pages.js';
 
 /** @typedef {import('./auth.js').Env} Env */
@@ -48,6 +52,7 @@ export default {
     if (path.startsWith('/api/') && missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);
     if (path.startsWith('/api/auth/')) return getAuth(env).handler(req);
     if (path.startsWith('/api/admin/')) return adminApi(req, env, { getSession: sessionOf(env) });
+    if (DATA_PATH.test(path)) return dataApi(req, env, { getSession: sessionOf(env) });
     if (path === '/admin' || path === '/admin/') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'get_only' }, 405);
       if (missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);

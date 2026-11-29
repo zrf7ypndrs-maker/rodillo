@@ -7,6 +7,9 @@ import { createInput, listState, refuseRequest } from '../src/admin.js';
 import { actionsFor, countLine, detailLine, errorText, expiresIn, localDates, shareData, shareText } from '../public/admin-view.js';
 import { escapeHtml, notAllowedPage } from '../src/pages.js';
 import { migrationsSql } from '../tools/auth-schema.mjs';
+import { checkDoc, indexJson, readBody, rideKey, routeOf } from '../src/data.js';
+import { LIMITS } from '../src/limits.js';
+import { RIDE_ID, checkRide, powerSummary, prepareRides, serverSummary } from '../src/summary.js';
 
 test('codes look like K7M2-QX9P and use only unambiguous characters', () => {
   for (const ch of '01ILOU') assert.ok(!ALPHABET.includes(ch), `${ch} is easy to misread`);
@@ -180,4 +183,119 @@ test('site build: app files stamped, public/ may only add or match, Worker paths
   fs.writeFileSync(path.join(dir, 'index.html'), html(''));
   assert.throws(() => checkStamp(dir, '202611291200'), /unstamped link/);
   fs.rmSync(dir, { recursive: true });
+});
+
+// ------------------------------------------------------------------ data API (session 3): the pure parts
+
+test('migration 0005: rides keyed per rider, one docs table, the first-draft tables gone', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(migrationsSql());
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+  for (const gone of ['plans', 'settings', 'ride_summaries']) assert.ok(!tables.includes(gone), gone);
+  const add = db.prepare('INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)');
+  add.run('a', 'A', 'a@example.com', '2026-11-29', '2026-11-29');
+  add.run('b', 'B', 'b@example.com', '2026-11-29', '2026-11-29');
+  const ride = db.prepare('INSERT INTO rides (user_id, id, started_at, duration_s, tss, r2_key, bytes, summary, saved_at) VALUES (?, ?, 1, 60, 1, ?, 1, ?, 1)');
+  ride.run('a', '2026-11-29T0700', 'a/rides/2026-11-29T0700.json', '{}');
+  ride.run('b', '2026-11-29T0700', 'b/rides/2026-11-29T0700.json', '{}'); // same minute, another rider: fine
+  assert.throws(() => ride.run('a', '2026-11-29T0700', 'x', '{}'), /UNIQUE|PRIMARY/);
+  db.prepare("INSERT INTO docs (user_id, name, body, version, updated_at) VALUES ('a', 'plan', '{}', 1, 1)").run();
+  assert.throws(() => db.prepare("INSERT INTO docs (user_id, name, body, version, updated_at) VALUES ('a', 'settings', '{}', 1, 1)").run(), /CHECK/);
+  db.prepare("DELETE FROM \"user\" WHERE id = 'a'").run();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM rides WHERE user_id = 'a'").get().n, 0, 'a deleted user takes their rides');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM docs').get().n, 0);
+});
+
+test('routeOf: every data path, reads GET only, unknown paths and bad ride ids 404', () => {
+  assert.deepEqual(routeOf('GET', '/api/me'), { op: 'me', kind: 'read' });
+  assert.deepEqual(routeOf('GET', '/api/rides'), { op: 'index', kind: 'read' });
+  assert.deepEqual(routeOf('GET', '/api/rides/2026-11-10T1832'), { op: 'ride', kind: 'read', id: '2026-11-10T1832' });
+  assert.deepEqual(routeOf('POST', '/api/rides/save'), { op: 'save', kind: 'write' });
+  assert.deepEqual(routeOf('GET', '/api/rides/save'), { op: 'save', kind: 'write' }, 'refuseRequest answers 405');
+  assert.deepEqual(routeOf('POST', '/api/rides/delete'), { op: 'delete', kind: 'write' });
+  for (const n of ['plan', 'workouts', 'mine', 'notes']) {
+    assert.deepEqual(routeOf('GET', `/api/${n}`), { op: 'getDoc', kind: 'read', name: n });
+    assert.deepEqual(routeOf('POST', `/api/${n}`), { op: 'putDoc', kind: 'write', name: n });
+  }
+  assert.deepEqual(routeOf('POST', '/api/rides'), { status: 405, error: 'get_only' });
+  assert.deepEqual(routeOf('PUT', '/api/plan'), { status: 405, error: 'get_only' });
+  for (const p of ['/api/rides/..%2Fx', '/api/rides/abc', '/api/settings', '/api/plans']) assert.deepEqual(routeOf('GET', p), { status: 404, error: 'not_found' }, p);
+  assert.equal(rideKey('u1', '2026-11-10T1832'), 'u1/rides/2026-11-10T1832.json');
+  for (const id of ['2026-11-10T1832', '2026-11-10T1832-2', '2026-11-10T1832_garmin']) assert.ok(RIDE_ID.test(id), id);
+  for (const id of ['2026-11-10', '../2026-11-10T1832', '2026-11-10T1832/x', '2026-11-10T1832.json']) assert.ok(!RIDE_ID.test(id), id);
+});
+
+test('checkDoc: the rodillo-data files\' shapes', () => {
+  assert.equal(checkDoc('plan', { days: {} }), null);
+  assert.equal(checkDoc('plan', {}), null);
+  assert.match(checkDoc('plan', []), /object/);
+  assert.match(checkDoc('plan', null), /object/);
+  assert.equal(checkDoc('workouts', { version: 1, workouts: [] }), null);
+  assert.match(checkDoc('workouts', { version: 1 }), /workouts list/);
+  assert.equal(checkDoc('mine', { version: 1, workouts: [], deleted: {} }), null);
+  assert.equal(checkDoc('notes', ''), null);
+  assert.match(checkDoc('notes', { text: 'x' }), /text/);
+});
+
+test('indexJson is the index.json shape, built from stored JSON', () => {
+  assert.deepEqual(JSON.parse(indexJson([])), { version: 1, rides: [] });
+  assert.deepEqual(JSON.parse(indexJson([{ summary: '{"id":"a"}' }, { summary: '{"id":"b"}' }])), { version: 1, rides: [{ id: 'a' }, { id: 'b' }] });
+});
+
+test('powerSummary: buildRide\'s formulas on a small stream', () => {
+  const power = Array.from({ length: 120 }, (_, i) => (i < 60 ? 100 : 300));
+  const s = powerSummary(power, power.map(() => 150), 200);
+  assert.equal(s.durSec, 120);
+  assert.equal(s.avgP, 200);
+  assert.equal(s.kj, 24);
+  assert.equal(s.bests[60], 300);
+  assert.equal(s.bests[5], 300);
+  assert.equal(s.zones.reduce((a, b) => a + b, 0), 120);
+  assert.equal(s.tss, Math.round((120 / 3600) * (s.np / 200) ** 2 * 100));
+  assert.equal(s.ef, Math.round((s.np / 150) * 100) / 100);
+  assert.equal(powerSummary(power, undefined, 200).ef, null, 'no heart rate: no EF');
+  assert.equal(powerSummary(power, power.map(() => 0), 200).ef, null);
+});
+
+test('checkRide and prepareRides: what a save accepts, all or nothing', () => {
+  const good = { summary: { id: '2026-11-10T1832', start: '2026-11-10T18:32:00.000Z', name: 'R', ftp: 200, tss: 5 }, streams: { power: [100, 200, 300], hr: [0, 120, 130] } };
+  assert.equal(checkRide(good), null);
+  const why = (patch) => checkRide({ ...good, summary: { ...good.summary, ...patch.summary }, streams: patch.streams ?? good.streams });
+  assert.match(why({ summary: { id: 'x' } }), /summary.id/);
+  assert.match(why({ summary: { start: 'x' } }), /summary.start/);
+  assert.match(why({ summary: { name: 'x'.repeat(201) } }), /name/);
+  assert.match(why({ summary: { ftp: 20 } }), /ftp/);
+  assert.match(why({ summary: {}, streams: { power: [] } }), /1 to/);
+  assert.match(why({ summary: {}, streams: { power: [NaN] } }), /watts/);
+  assert.match(why({ summary: {}, streams: { power: [6000] } }), /watts/);
+  assert.match(checkRide({ summary: { ...good.summary, tss: undefined }, streams: {} }), /without power needs summary.tss/);
+  assert.equal(checkRide({ summary: { ...good.summary, ftp: undefined }, streams: {} }), null, 'heart-rate only: no FTP needed');
+  assert.match(checkRide([]), /object/);
+  assert.match(checkRide({ summary: good.summary, streams: [] }), /streams/);
+
+  const hrOnly = serverSummary(/** @type {any} */ ({ summary: { ...good.summary, np: 123, zones: [1], tss: 33 }, streams: { hr: [1] } }));
+  assert.deepEqual([hrOnly.np, hrOnly.zones, hrOnly.bests, hrOnly.tss, hrOnly.tssFrom], [null, null, {}, 33, 'hr']);
+
+  const ok = prepareRides(JSON.stringify({ rides: [good] }));
+  assert.ok('rides' in ok);
+  const [r] = ok.rides;
+  assert.deepEqual([r.id, r.startedAt, r.durationS], [good.summary.id, Date.parse(good.summary.start), 3]);
+  assert.equal(JSON.parse(r.file).summary.avgP, 200, 'the stored file carries the server summary');
+  assert.deepEqual(JSON.parse(r.summary), JSON.parse(r.file).summary);
+  const tiny = { ...LIMITS, batchRides: 2, batchBytes: 500, rideBytes: 400 };
+  assert.equal(prepareRides(JSON.stringify({ rides: [good, good, good] }), tiny).status, 413);
+  assert.equal(prepareRides(JSON.stringify({ rides: [good, { ...good, summary: { ...good.summary, id: '2026-11-10T1833' }, pad: 'x'.repeat(300) }] }), tiny).status, 413);
+  const big = { ...good, pad: 'x'.repeat(500) };
+  assert.deepEqual(prepareRides(JSON.stringify({ rides: [big] }), tiny), { status: 413, error: 'too_large', at: 0, why: 'a ride file is at most 400 characters' });
+  assert.equal(prepareRides('{', tiny).error, 'bad_request');
+});
+
+test('readBody: the body up to max bytes, null past it', async () => {
+  const req = (body, headers = {}) => new Request('https://x.example/', { method: 'POST', body, headers });
+  assert.equal(await readBody(req('héllo'), 6), 'héllo', 'max counts bytes: é is two');
+  assert.equal(await readBody(req('héllo'), 5), null);
+  assert.equal(await readBody(req('x'.repeat(100)), 10), null, 'well past max: stops reading');
+  assert.equal(await readBody(new Request('https://x.example/'), 10), '');
 });

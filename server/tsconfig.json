@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/**/*.js"]
+  "include": ["src/**/*.js", "types/app-shims.d.ts", "../types/web-bluetooth.d.ts"]
 }

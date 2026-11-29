@@ -1,0 +1,226 @@
+// @ts-check
+// The data API (launch session 3, server/API.md): the rider's rides, plan, workouts and notes, scoped to the
+// session's user. Replaces what js/sync.js reads and writes in rodillo-data today, one endpoint per GitHubSync method.
+//
+//   GET  /api/me                         { user, role, limits }
+//   GET  /api/rides                      the index: { version: 1, rides: RideSummary[] } (same entries as index.json)
+//   GET  /api/rides/<id>                 one ride file (R2), 404 when it isn't this rider's
+//   POST /api/rides/save    { rides }    idempotent by ride id; summaries worked out here (src/summary.js) -> index
+//   POST /api/rides/delete  { ids }      -> index
+//   GET  /api/<doc>                      { version, doc }   doc: plan | workouts | mine | notes
+//   POST /api/<doc>         { version, doc }  -> { version } | 409 { error: 'stale', version, doc }
+//
+// Every D1 query carries user_id = the session's user, every R2 key starts with it. Writes are same-origin JSON
+// POSTs (refuseRequest), refused before the session is looked at. Bodies are read with a byte limit before parsing.
+import { refuseRequest } from './admin.js';
+import { LIMITS } from './limits.js';
+import { RIDE_ID, prepareRides } from './summary.js';
+
+/** @typedef {import('./auth.js').Env} Env */
+/** @typedef {import('./types.js').DocName} DocName */
+/** @typedef {import('./types.js').Route} Route */
+/** @typedef {import('./types.js').GetSession} GetSession */
+/** @typedef {import('./types.js').PreparedRide} PreparedRide */
+
+/** @type {Record<string, DocName>} */
+const DOC_PATHS = { '/api/plan': 'plan', '/api/workouts': 'workouts', '/api/mine': 'mine', '/api/notes': 'notes' };
+
+/** Paths this module answers (src/index.js sends them here). */
+export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|plan|workouts|mine|notes)$/;
+
+/**
+ * What a request asks for, or why it's refused. Pure.
+ * @param {string} method @param {string} path
+ * @returns {Route | { status: number, error: string }}
+ */
+export function routeOf(method, path) {
+  /** @type {Route | null} */
+  let r = null;
+  if (path === '/api/me') r = { op: 'me', kind: 'read' };
+  else if (path === '/api/rides') r = { op: 'index', kind: 'read' };
+  else if (path === '/api/rides/save') r = { op: 'save', kind: 'write' };
+  else if (path === '/api/rides/delete') r = { op: 'delete', kind: 'write' };
+  else if (path.startsWith('/api/rides/')) {
+    const id = decodeURIComponent(path.slice('/api/rides/'.length));
+    if (!RIDE_ID.test(id)) return { status: 404, error: 'not_found' };
+    r = { op: 'ride', kind: 'read', id };
+  } else if (DOC_PATHS[path]) r = method === 'POST' ? { op: 'putDoc', kind: 'write', name: DOC_PATHS[path] } : { op: 'getDoc', kind: 'read', name: DOC_PATHS[path] };
+  if (!r) return { status: 404, error: 'not_found' };
+  if (r.kind === 'read' && method !== 'GET') return { status: 405, error: 'get_only' };
+  return r;
+}
+
+/**
+ * Why a document can't be stored, or null. Shapes are the rodillo-data files' shapes; content is never rewritten.
+ * @param {DocName} name @param {unknown} doc
+ */
+export function checkDoc(name, doc) {
+  if (name === 'notes') return typeof doc === 'string' ? null : 'notes are text';
+  if (doc == null || typeof doc !== 'object' || Array.isArray(doc)) return `${name} is an object`;
+  if ((name === 'workouts' || name === 'mine') && !Array.isArray(/** @type {{ workouts?: unknown }} */ (doc).workouts)) return `${name} needs a workouts list`;
+  return null;
+}
+
+/** The R2 key of a rider's ride file. Both parts are checked (session user id, RIDE_ID). */
+export const rideKey = (userId, id) => `${userId}/rides/${id}.json`;
+
+/** The index answer, built from stored summary JSON without parsing it. @param {{ summary: string }[]} rows */
+export const indexJson = (rows) => `{"version":1,"rides":[${rows.map((r) => r.summary).join(',')}]}`;
+
+const HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+/** @param {unknown} body @param {number} [status] */
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: HEADERS });
+/** @param {string} text already JSON @param {number} [status] */
+const raw = (text, status = 200) => new Response(text, { status, headers: HEADERS });
+const tooLarge = (why) => json({ error: 'too_large', why, limits: LIMITS }, 413);
+
+/**
+ * The body as text, or null when it is longer than max bytes. Past max nothing more is kept, but reading goes on up
+ * to 4 x max so the 413 reaches the client after its upload instead of resetting the connection; beyond that it stops.
+ * @param {Request} req @param {number} max
+ */
+export async function readBody(req, max) {
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 4 * max) { await reader.cancel().catch(() => {}); return null; }
+    if (size <= max) parts.push(value);
+  }
+  if (size > max) return null;
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
+const INDEX_SQL = 'SELECT summary FROM rides WHERE user_id = ?1 ORDER BY id';
+const UPSERT_SQL = `INSERT INTO rides (user_id, id, started_at, duration_s, tss, r2_key, bytes, summary, saved_at)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+  ON CONFLICT (user_id, id) DO UPDATE SET started_at = excluded.started_at, duration_s = excluded.duration_s,
+    tss = excluded.tss, r2_key = excluded.r2_key, bytes = excluded.bytes, summary = excluded.summary, saved_at = excluded.saved_at`;
+
+/** @param {Env} env @param {string} uid */
+async function index(env, uid) {
+  const r = await env.DB.prepare(INDEX_SQL).bind(uid).all();
+  return raw(indexJson(/** @type {any} */ (r.results)));
+}
+
+/** @param {Env} env @param {string} uid @param {string} id */
+async function oneRide(env, uid, id) {
+  const row = await env.DB.prepare('SELECT r2_key FROM rides WHERE user_id = ?1 AND id = ?2').bind(uid, id).first();
+  const obj = row && await env.RIDES.get(String(row.r2_key));
+  if (!obj) return json({ error: 'not_found' }, 404);
+  return new Response(obj.body, { headers: HEADERS });
+}
+
+/** @param {Request} req @param {Env} env @param {string} uid @param {number} now */
+async function saveRides(req, env, uid, now) {
+  const text = await readBody(req, LIMITS.rideBytes + 4096);
+  if (text == null) return tooLarge(`a save is at most ${LIMITS.rideBytes} bytes`);
+  const prep = prepareRides(text);
+  if (!('rides' in prep)) return prep.status === 413 ? tooLarge(prep.why) : json({ error: prep.error, at: prep.at, why: prep.why }, prep.status);
+  const enc = new TextEncoder();
+  /** @type {(PreparedRide & { bytes: Uint8Array })[]} */
+  const rides = prep.rides.map((r) => ({ ...r, bytes: enc.encode(r.file) }));
+  // files first: the index never lists a ride whose file isn't there
+  await Promise.all(rides.map((r) => env.RIDES.put(rideKey(uid, r.id), r.bytes, { httpMetadata: { contentType: 'application/json' } })));
+  const up = env.DB.prepare(UPSERT_SQL);
+  const res = await env.DB.batch([
+    ...rides.map((r) => up.bind(uid, r.id, r.startedAt, r.durationS, r.tss, rideKey(uid, r.id), r.bytes.byteLength, r.summary, now)),
+    env.DB.prepare(INDEX_SQL).bind(uid),
+  ]);
+  return raw(indexJson(/** @type {any} */ (res.at(-1).results)));
+}
+
+/** @param {Request} req @param {Env} env @param {string} uid */
+async function deleteRides(req, env, uid) {
+  const text = await readBody(req, 16 * 1024);
+  if (text == null) return tooLarge('a delete is at most 16 KB');
+  let ids;
+  try { ids = JSON.parse(text)?.ids; } catch { ids = null; }
+  if (!Array.isArray(ids) || !ids.length || ids.some((x) => typeof x !== 'string' || !RIDE_ID.test(x))) return json({ error: 'bad_request', why: 'ids: a list of ride ids' }, 400);
+  if (ids.length > LIMITS.deleteIds) return tooLarge(`at most ${LIMITS.deleteIds} ids per delete`);
+  const uniq = [...new Set(ids)];
+  const marks = uniq.map((_, i) => `?${i + 2}`).join(', ');
+  const res = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM rides WHERE user_id = ?1 AND id IN (${marks}) RETURNING r2_key`).bind(uid, ...uniq),
+    env.DB.prepare(INDEX_SQL).bind(uid),
+  ]);
+  const keys = /** @type {{ r2_key: string }[]} */ (res[0].results).map((r) => String(r.r2_key));
+  // D1 first: a file left behind if R2 fails here can't be read (reads check D1) and goes with the account
+  if (keys.length) await env.RIDES.delete(keys).catch((e) => console.error('r2 delete', keys.length, e?.message));
+  return raw(indexJson(/** @type {any} */ (res[1].results)));
+}
+
+/** @param {Env} env @param {string} uid @param {DocName} name */
+async function getDoc(env, uid, name) {
+  const row = await env.DB.prepare('SELECT body, version FROM docs WHERE user_id = ?1 AND name = ?2').bind(uid, name).first();
+  return raw(row ? `{"version":${Number(row.version)},"doc":${row.body}}` : '{"version":0,"doc":null}');
+}
+
+/**
+ * Writes a doc if the version sent is still the current one (0 = create). Check and write are one statement.
+ * @param {Request} req @param {Env} env @param {string} uid @param {DocName} name @param {number} now
+ */
+async function putDoc(req, env, uid, name, now) {
+  const max = name === 'notes' ? LIMITS.notesBytes : LIMITS.docBytes;
+  const text = await readBody(req, max + 1024);
+  if (text == null) return tooLarge(`${name} is at most ${max} bytes`);
+  let b;
+  try { b = JSON.parse(text); } catch { b = null; }
+  const version = b?.version;
+  if (!Number.isInteger(version) || version < 0) return json({ error: 'bad_request', why: 'version: the version read (0 to create)' }, 400);
+  const why = checkDoc(name, b.doc);
+  if (why) return json({ error: 'bad_doc', why }, 400);
+  const body = JSON.stringify(b.doc);
+  if (body.length > max) return tooLarge(`${name} is at most ${max} characters`);
+  const done = version === 0
+    ? await env.DB.prepare('INSERT INTO docs (user_id, name, body, version, updated_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (user_id, name) DO NOTHING RETURNING version')
+      .bind(uid, name, body, now).first()
+    : await env.DB.prepare('UPDATE docs SET body = ?3, version = version + 1, updated_at = ?4 WHERE user_id = ?1 AND name = ?2 AND version = ?5 RETURNING version')
+      .bind(uid, name, body, now, version).first();
+  if (done) return json({ version: Number(done.version) });
+  const cur = await env.DB.prepare('SELECT body, version FROM docs WHERE user_id = ?1 AND name = ?2').bind(uid, name).first();
+  return raw(cur ? `{"error":"stale","version":${Number(cur.version)},"doc":${cur.body}}` : '{"error":"stale","version":0,"doc":null}', 409);
+}
+
+/**
+ * Handles the data paths (DATA_PATH). The caller has already made sure the secrets exist.
+ * @param {Request} req @param {Env} env
+ * @param {{ getSession: GetSession, now?: () => number }} deps
+ */
+export async function dataApi(req, env, { getSession, now = Date.now }) {
+  const route = routeOf(req.method, new URL(req.url).pathname);
+  if (!('op' in route)) return json({ error: route.error }, route.status);
+  // A write refused before its body is read reads it first (bounded, not parsed): answering while the upload is still
+  // coming can reset the connection, and the app must see the 401 or 403, not a network error.
+  const early = async (error, status) => {
+    if (route.kind === 'write') await readBody(req, LIMITS.rideBytes + 4096).catch(() => null);
+    return json({ error }, status);
+  };
+  if (route.kind === 'write') {
+    const refused = refuseRequest(req, env.BETTER_AUTH_URL);
+    if (refused) return early(refused.error, refused.status);
+  }
+  const s = await getSession(req.headers).catch(() => null);
+  const uid = s?.user?.id;
+  if (!uid) return early('signed_out', 401);
+  switch (route.op) {
+    case 'me': {
+      const r = await env.DB.prepare('SELECT role FROM "user" WHERE id = ?1').bind(uid).first();
+      const { email, name = null, image = null } = s.user;
+      return json({ user: { id: uid, email, name, image }, role: r?.role === 'admin' ? 'admin' : 'rider', limits: LIMITS });
+    }
+    case 'index': return index(env, uid);
+    case 'ride': return oneRide(env, uid, route.id);
+    case 'save': return saveRides(req, env, uid, now());
+    case 'delete': return deleteRides(req, env, uid);
+    case 'getDoc': return getDoc(env, uid, route.name);
+    default: return putDoc(req, env, uid, route.name, now());
+  }
+}

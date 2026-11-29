@@ -9,6 +9,13 @@ import { SITE, buildSite } from '../tools/site.mjs';
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 export const BASE = 'https://rodillo-api.zrf7ypndrs.workers.dev';
 const CLIENT_ID = 'test-client.apps.googleusercontent.com';
+/** The Worker's vars and secrets in the tests (also used to run Better Auth in Node, test/worker.mjs). */
+export const TEST_ENV = Object.freeze({
+  BETTER_AUTH_URL: BASE,
+  BETTER_AUTH_SECRET: 'kQ7v2Lr9xW4tZ8mN3pB6cF1hJ5sD0gYa',
+  GOOGLE_CLIENT_ID: CLIENT_ID,
+  GOOGLE_CLIENT_SECRET: 'test-client-secret',
+});
 
 /** The stamp the test site is built with (a deploy uses the time of the run). */
 export const STAMP = '202611291200';
@@ -98,12 +105,7 @@ export async function startWorker({ secrets = true } = {}) {
     d1Databases: { DB: 'rodillo-test' },
     r2Buckets: { RIDES: 'rodillo-rides-test' },
     assets: { directory: SITE, binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'auto-trailing-slash', not_found_handling: 'none' } },
-    bindings: secrets ? {
-      BETTER_AUTH_URL: BASE,
-      BETTER_AUTH_SECRET: 'kQ7v2Lr9xW4tZ8mN3pB6cF1hJ5sD0gYa',
-      GOOGLE_CLIENT_ID: CLIENT_ID,
-      GOOGLE_CLIENT_SECRET: 'test-client-secret',
-    } : { BETTER_AUTH_URL: BASE },
+    bindings: secrets ? { ...TEST_ENV } : { BETTER_AUTH_URL: BASE },
     outboundService: (req) => google.fetch(req),
   });
   await mf.ready;

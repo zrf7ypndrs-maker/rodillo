@@ -1,9 +1,16 @@
-// The invite gate end to end, on the real Worker bundle in workerd (test/harness.mjs): local D1, fake Google.
+// The Worker end to end, on the real bundle in workerd (test/harness.mjs): local D1 and R2, fake Google. The invite
+// gate (session 1), admin (session 2), the data API (session 3).
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BASE, Jar, STAMP, startWorker } from './harness.mjs';
+import { betterAuth } from 'better-auth';
+import { BASE, Jar, STAMP, TEST_ENV, startWorker } from './harness.mjs';
 import { MAX_FAILED, createInvite } from '../src/invites.js';
+import { authOptions } from '../src/auth.js';
+import { dataApi } from '../src/data.js';
+import { LIMITS } from '../src/limits.js';
+import { prepareRides } from '../src/summary.js';
 import { schemaDrift } from '../tools/auth-schema.mjs';
+import { buildRide } from '../../js/stats.js';
 
 /** @type {Awaited<ReturnType<typeof startWorker>>} */
 let w;
@@ -413,4 +420,369 @@ test('the app is served at the root with one build stamp, next to /join, /admin 
   }
   assert.match(await (await w.request('/join')).text(), /Join Rodillo/);
   assert.equal((await w.request('/api/auth/get-session')).status, 200);
+});
+
+// ------------------------------------------------------------------ the data API (session 3, server/API.md)
+
+/** Seeded numbers, so every run rides the same ride. */
+const seeded = (seed) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+
+/**
+ * A ride as the app builds it (js/stats.js buildRide) from 1 Hz samples: easy riding, 5 x 3 min hard with recoveries,
+ * 6 min at threshold, dropouts to 0 W, sprints past 150% FTP and gaps in heart rate, so every zone, NP, best and EF
+ * path is used.
+ * @param {{ start?: string, minutes?: number, ftp?: number, seed?: number, name?: string }} [o]
+ */
+function makeRide({ start = '2026-11-20T18:00:00Z', minutes = 60, ftp = 200, seed = 7, name = 'Test ride' } = {}) {
+  const rnd = seeded(seed);
+  const samples = [];
+  let dist = 0;
+  for (let i = 0; i < minutes * 60; i++) {
+    const m = i / 60;
+    const hard = m >= 15 && m < 45 && (m - 15) % 6 < 3;
+    let p = hard ? 250 + rnd() * 40 : m >= 50 && m < 56 ? 0.92 * ftp + rnd() * 0.1 * ftp : 120 + 40 * Math.sin(i / 120) + rnd() * 25;
+    if (i % 900 === 450) p = 0; // dropout
+    if (i % 1200 >= 600 && i % 1200 < 610) p = 420 + rnd() * 80; // sprint
+    const speed = 7 + rnd() * 4;
+    dist += speed;
+    samples.push({ t: i, power: p, hr: i % 700 < 15 ? 0 : 110 + Math.round(p / 5), cadence: 80 + Math.round(rnd() * 15), grade: 0, speed, distance: dist, target: hard ? 260 : 130, gear: 0, si: Math.floor(i / 300), st: i % 300, wt: i });
+  }
+  return buildRide(samples, { name, ftp, startMs: Date.parse(start), segs: null });
+}
+
+/** A heart-rate-only import, the way js/importer.js leaves one (no power stream, TSS from HR). */
+function hrOnlyRide() {
+  const d = makeRide({ start: '2026-11-18T12:00:00Z', minutes: 40, seed: 3 });
+  Object.assign(d.summary, { kj: null, avgP: null, np: null, if: null, ef: null, decoupling: null, bests: {}, zones: null, tss: 41, tssFrom: 'hr', lthr: 165, tags: ['imported', 'outdoor'], source: 'garmin' });
+  delete d.streams.power;
+  return d;
+}
+
+/** A GET or a same-origin JSON POST, the way the app will call the API (session 4). */
+async function api(path, { jar, body, method = body === undefined ? 'GET' : 'POST', origin = BASE, headers = {} } = {}) {
+  const res = await w.request(`/api${path}`, {
+    method, jar,
+    headers: method === 'POST' ? { 'content-type': 'application/json', ...(origin ? { origin } : {}), ...headers } : headers,
+    ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: res.status, body: json, text };
+}
+
+const rideRows = async (uid) => (await w.db.prepare('SELECT * FROM rides WHERE user_id = ?1 ORDER BY id').bind(uid).all()).results;
+const r2Keys = async (uid) => (await (await w.mf.getR2Bucket('RIDES')).list({ prefix: `${uid}/` })).objects.map((o) => o.key);
+
+test('data API: signed out gets 401 from every endpoint, and nothing is written', async () => {
+  const ride = makeRide(); // a full hour: the 401 must come back after the upload, not reset it
+  const reads = ['/me', '/rides', `/rides/${ride.summary.id}`, '/plan', '/workouts', '/mine', '/notes'];
+  for (const p of reads) assert.deepEqual(await api(p).then((r) => [r.status, r.body]), [401, { error: 'signed_out' }], p);
+  const writes = [['/rides/save', { rides: [ride] }], ['/rides/delete', { ids: [ride.summary.id] }], ['/plan', { version: 0, doc: { days: {} } }], ['/notes', { version: 0, doc: 'x' }]];
+  for (const [p, body] of writes) {
+    assert.deepEqual(await api(p, { body }).then((r) => [r.status, r.body]), [401, { error: 'signed_out' }], p);
+    assert.equal((await api(p, { body, jar: new Jar(), headers: { cookie: 'better-auth.session_token=forged.value' } })).status, 401, `forged ${p}`);
+  }
+  assert.equal((await w.db.prepare('SELECT COUNT(*) AS n FROM rides').first()).n, 0);
+  assert.equal((await w.db.prepare('SELECT COUNT(*) AS n FROM docs').first()).n, 0);
+});
+
+test('data API: /api/me shows the account and its role, and a new rider has an empty ride list', async () => {
+  const a = await account('rider');
+  const me = await api('/me', { jar: a.jar });
+  assert.equal(me.status, 200);
+  assert.equal(me.body.user.id, a.id);
+  assert.equal(me.body.user.email, a.email);
+  assert.equal(me.body.role, 'rider');
+  assert.deepEqual(me.body.limits, LIMITS);
+  const boss = await account('admin');
+  assert.equal((await api('/me', { jar: boss.jar })).body.role, 'admin');
+  assert.deepEqual((await api('/rides', { jar: a.jar })).body, { version: 1, rides: [] });
+  for (const d of ['plan', 'workouts', 'mine', 'notes']) assert.deepEqual((await api(`/${d}`, { jar: a.jar })).body, { version: 0, doc: null }, d);
+  const h = (await w.request('/api/me', { jar: a.jar })).headers;
+  assert.equal(h.get('cache-control'), 'no-store');
+  assert.match(h.get('content-type'), /application\/json/);
+});
+
+test('data API: a rider sees only their own rides, plan, workouts and notes; another rider\'s ride id is 404', async () => {
+  const a = await account('rider');
+  const b = await account('rider');
+  const ride = makeRide({ name: 'A only' });
+  const id = ride.summary.id;
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: [ride] } })).status, 200);
+  assert.equal((await api('/plan', { jar: a.jar, body: { version: 0, doc: { name: 'A plan', ftp: 250, days: {} } } })).status, 200);
+  assert.equal((await api('/workouts', { jar: a.jar, body: { version: 0, doc: { version: 1, workouts: [{ id: 'coach-a', name: 'A' }] } } })).status, 200);
+  assert.equal((await api('/mine', { jar: a.jar, body: { version: 0, doc: { version: 1, workouts: [{ id: 'mine-a', name: 'A' }], deleted: {} } } })).status, 200);
+  assert.equal((await api('/notes', { jar: a.jar, body: { version: 0, doc: '# A notes' } })).status, 200);
+
+  assert.deepEqual((await api('/rides', { jar: b.jar })).body, { version: 1, rides: [] });
+  assert.deepEqual(await api(`/rides/${id}`, { jar: b.jar }).then((r) => [r.status, r.body]), [404, { error: 'not_found' }]);
+  assert.equal((await api('/rides/2026-01-01T0000', { jar: a.jar })).status, 404, 'an id nobody has is 404 too');
+  for (const d of ['plan', 'workouts', 'mine', 'notes']) assert.deepEqual((await api(`/${d}`, { jar: b.jar })).body, { version: 0, doc: null }, d);
+
+  // B saves a ride with the same id (same minute) and deletes "A's" id: each stays in its own rider's data
+  const bRide = makeRide({ name: 'B same minute', seed: 9 });
+  assert.equal((await api('/rides/save', { jar: b.jar, body: { rides: [bRide] } })).status, 200);
+  assert.equal((await api(`/rides/${id}`, { jar: a.jar })).body.summary.name, 'A only');
+  assert.equal((await api(`/rides/${id}`, { jar: b.jar })).body.summary.name, 'B same minute');
+  assert.deepEqual((await api('/rides/delete', { jar: b.jar, body: { ids: [id] } })).body, { version: 1, rides: [] });
+  assert.equal((await api(`/rides/${id}`, { jar: a.jar })).status, 200, 'A still has it');
+  assert.deepEqual(await r2Keys(a.id), [`${a.id}/rides/${id}.json`]);
+  assert.deepEqual(await r2Keys(b.id), []);
+  assert.equal((await api('/plan', { jar: a.jar })).body.doc.name, 'A plan');
+  assert.equal((await api('/notes', { jar: a.jar })).body.doc, '# A notes');
+});
+
+test('data API: saving the same ride again, or twice in one batch, stores one ride', async () => {
+  const a = await account('rider');
+  const ride = makeRide({ start: '2026-11-21T07:30:00Z' });
+  const first = await api('/rides/save', { jar: a.jar, body: { rides: [ride] } });
+  assert.equal(first.status, 200);
+  const retry = await api('/rides/save', { jar: a.jar, body: { rides: [ride] } }); // the response got lost: the app retries
+  assert.deepEqual(retry.body, first.body);
+  const renamed = structuredClone(ride);
+  renamed.summary.name = 'Renamed';
+  const twice = await api('/rides/save', { jar: a.jar, body: { rides: [ride, renamed] } });
+  assert.equal(twice.status, 200);
+  assert.equal(twice.body.rides.length, 1);
+  assert.equal(twice.body.rides[0].name, 'Renamed', 'the last copy wins, as a second save would');
+  assert.equal((await rideRows(a.id)).length, 1);
+  assert.deepEqual(await r2Keys(a.id), [`${a.id}/rides/${ride.summary.id}.json`]);
+  assert.equal((await api(`/rides/${ride.summary.id}`, { jar: a.jar })).body.summary.name, 'Renamed');
+});
+
+test('data API: ride summaries match js/stats.js for the same ride, whatever the client sent', async () => {
+  const a = await account('rider');
+  const ride = makeRide({ start: '2026-11-22T17:05:00Z', ftp: 210 });
+  const app = structuredClone(ride.summary); // what the app worked out
+  assert.ok(app.zones.every((s) => s > 0), 'the ride uses every zone');
+  for (const d of [5, 60, 300, 1200, 3600]) assert.ok(app.bests[d] > 0, `best ${d} s`);
+  const sent = structuredClone(ride);
+  Object.assign(sent.summary, { np: 999, tss: 1, if: 9, avgP: 1, kj: 1, ef: 9, durSec: 5, bests: { 60: 2000 }, zones: [3600, 0, 0, 0, 0, 0, 0] });
+  const saved = await api('/rides/save', { jar: a.jar, body: { rides: [sent] } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.rides[0], app, 'the index entry is the app\'s summary');
+  const file = (await api(`/rides/${app.id}`, { jar: a.jar })).body;
+  assert.deepEqual(file.summary, app, 'and so is the stored file\'s');
+  assert.deepEqual(file.streams, ride.streams, 'streams are stored as sent');
+  assert.deepEqual(file.intervals, ride.intervals);
+  const row = (await rideRows(a.id))[0];
+  assert.deepEqual([row.tss, row.duration_s, row.started_at], [app.tss, app.durSec, Date.parse(app.start)]);
+
+  // a heart-rate-only import keeps its HR-based TSS and gets no power numbers
+  const hr = hrOnlyRide();
+  const back = (await api('/rides/save', { jar: a.jar, body: { rides: [hr] } })).body.rides.find((r) => r.id === hr.summary.id);
+  assert.deepEqual(back, hr.summary);
+});
+
+test('data API: a write with a stale version gets 409 and changes nothing; the retry keeps both edits', async () => {
+  const a = await account('rider');
+  const plan = { name: 'My plan', ftp: 200, ftpSetAt: '2026-11-01T00:00:00.000Z', days: { '2026-11-30': 'z2-60' }, settings: { riderKg: 70 }, settingsSetAt: { riderKg: '2026-11-01T00:00:00.000Z' } };
+  assert.deepEqual((await api('/plan', { jar: a.jar, body: { version: 0, doc: plan } })).body, { version: 1 });
+  const again = await api('/plan', { jar: a.jar, body: { version: 0, doc: { name: 'second create' } } });
+  assert.deepEqual([again.status, again.body], [409, { error: 'stale', version: 1, doc: plan }], 'create twice: the second is refused, like starterPlan');
+  const read = await api('/plan', { jar: a.jar });
+  assert.deepEqual(read.body, { version: 1, doc: plan }, 'the shape is coach/plan.json as sent');
+
+  // settings sync and the coach both read version 1
+  const settingsEdit = structuredClone(read.body.doc);
+  settingsEdit.settings.riderKg = 71;
+  settingsEdit.settingsSetAt.riderKg = '2026-11-29T10:00:00.000Z';
+  assert.deepEqual((await api('/plan', { jar: a.jar, body: { version: 1, doc: settingsEdit } })).body, { version: 2 });
+  const coachEdit = structuredClone(read.body.doc);
+  coachEdit.days['2026-12-01'] = 'vo2-5x3';
+  const stale = await api('/plan', { jar: a.jar, body: { version: 1, doc: coachEdit } });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(stale.body, { error: 'stale', version: 2, doc: settingsEdit }, 'the current doc comes back');
+  assert.deepEqual((await api('/plan', { jar: a.jar })).body, { version: 2, doc: settingsEdit }, 'nothing written');
+  // updatePlan's retry: apply the edit again on the doc the 409 returned
+  const merged = structuredClone(stale.body.doc);
+  merged.days['2026-12-01'] = 'vo2-5x3';
+  assert.deepEqual((await api('/plan', { jar: a.jar, body: { version: stale.body.version, doc: merged } })).body, { version: 3 });
+  const end = (await api('/plan', { jar: a.jar })).body.doc;
+  assert.equal(end.settings.riderKg, 71);
+  assert.equal(end.days['2026-12-01'], 'vo2-5x3');
+  assert.equal((await api('/plan', { jar: a.jar, body: { version: 99, doc: plan } })).status, 409, 'a version from the future');
+
+  // the same check on the other docs
+  assert.deepEqual((await api('/mine', { jar: a.jar, body: { version: 0, doc: { version: 1, workouts: [], deleted: {} } } })).body, { version: 1 });
+  assert.equal((await api('/mine', { jar: a.jar, body: { version: 1, doc: { version: 1, workouts: [{ id: 'mine-x' }], deleted: {} } } })).status, 200);
+  assert.equal((await api('/mine', { jar: a.jar, body: { version: 1, doc: { version: 1, workouts: [], deleted: {} } } })).status, 409);
+  assert.equal((await api('/notes', { jar: a.jar, body: { version: 1, doc: 'never created' } })).status, 409, 'no doc yet: only version 0 creates');
+  assert.deepEqual((await api('/notes', { jar: a.jar })).body, { version: 0, doc: null });
+});
+
+test('data API: bad bodies are refused whole, with nothing saved', async () => {
+  const a = await account('rider');
+  const good = makeRide({ start: '2026-11-23T06:00:00Z' });
+  const bad = makeRide({ start: '2026-11-24T06:00:00Z' });
+  bad.streams.power[100] = -5;
+  const r = await api('/rides/save', { jar: a.jar, body: { rides: [good, bad] } });
+  assert.deepEqual([r.status, r.body.error, r.body.at], [400, 'bad_ride', 1]);
+  assert.deepEqual(await rideRows(a.id), [], 'not even the good one');
+  assert.deepEqual(await r2Keys(a.id), []);
+  const cases = [
+    [{ rides: [] }, 'bad_request'], [{}, 'bad_request'], ['not json', 'bad_request'],
+    [{ rides: [{ ...good, summary: { ...good.summary, id: '../../other-user/x' } }] }, 'bad_ride'],
+    [{ rides: [{ ...good, summary: { ...good.summary, start: 'soon' } }] }, 'bad_ride'],
+    [{ rides: [{ ...good, summary: { ...good.summary, ftp: 0 } }] }, 'bad_ride'],
+    [{ rides: [{ ...good, streams: { ...good.streams, power: ['200'] } }] }, 'bad_ride'],
+    [{ rides: [{ summary: { ...good.summary, tss: 'x' }, streams: {} }] }, 'bad_ride'],
+  ];
+  for (const [body, error] of cases) assert.equal((await api('/rides/save', { jar: a.jar, body })).body?.error, error, JSON.stringify(body).slice(0, 80));
+  for (const [path, body] of [['/plan', { version: 0, doc: [1] }], ['/workouts', { version: 0, doc: { workouts: 'no' } }], ['/mine', { version: 0, doc: {} }], ['/notes', { version: 0, doc: { text: 'x' } }]]) {
+    assert.equal((await api(path, { jar: a.jar, body })).body.error, 'bad_doc', path);
+  }
+  assert.equal((await api('/plan', { jar: a.jar, body: { doc: {} } })).body.error, 'bad_request', 'no version');
+  assert.equal((await api('/rides/delete', { jar: a.jar, body: { ids: ['nope/../x'] } })).body.error, 'bad_request');
+  assert.equal((await w.db.prepare('SELECT COUNT(*) AS n FROM docs WHERE user_id = ?1').bind(a.id).first()).n, 0);
+});
+
+test('data API: size limits (one ride alone up to rideBytes, a batch up to batchBytes, batchRides rides)', async () => {
+  const a = await account('rider');
+  const huge = makeRide({ minutes: 6 * 60, start: '2026-11-10T06:00:00Z' }); // about 550 KB
+  const tooBig = await api('/rides/save', { jar: a.jar, body: { rides: [huge] } });
+  assert.equal(tooBig.status, 413);
+  assert.deepEqual(tooBig.body.limits, LIMITS);
+  const long = makeRide({ minutes: 3.5 * 60, start: '2026-11-11T06:00:00Z' }); // about 320 KB: alone it's fine
+  assert.ok(JSON.stringify({ rides: [long] }).length > LIMITS.batchBytes);
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: [long] } })).status, 200);
+  const hour = makeRide({ start: '2026-11-12T06:00:00Z' });
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: [long, hour] } })).status, 413, 'but not with another ride');
+  const many = Array.from({ length: LIMITS.batchRides + 1 }, (_, i) => makeRide({ minutes: 1, start: `2026-11-13T0${Math.floor(i / 6)}:${String((i % 6) * 10).padStart(2, '0')}:00Z` }));
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: many } })).status, 413);
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: many.slice(0, LIMITS.batchRides) } })).body.rides.length, LIMITS.batchRides + 1);
+  assert.equal((await api('/notes', { jar: a.jar, body: { version: 0, doc: 'x'.repeat(LIMITS.notesBytes + 10) } })).status, 413);
+  assert.equal((await api('/plan', { jar: a.jar, body: { version: 0, doc: { pad: 'x'.repeat(LIMITS.docBytes) } } })).status, 413);
+  assert.equal((await api('/rides/delete', { jar: a.jar, body: { ids: Array.from({ length: LIMITS.deleteIds + 1 }, (_, i) => `2026-01-01T${String(i).padStart(4, '0')}`) } })).status, 413);
+});
+
+test('data API: delete removes the index entry and the file; ids already gone are fine', async () => {
+  const a = await account('rider');
+  const r1 = makeRide({ minutes: 20, start: '2026-11-25T06:00:00Z' });
+  const r2 = makeRide({ minutes: 20, start: '2026-11-26T06:00:00Z' });
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: [r1, r2] } })).body.rides.length, 2);
+  const del = await api('/rides/delete', { jar: a.jar, body: { ids: [r1.summary.id, '2026-01-01T0000', r1.summary.id] } });
+  assert.equal(del.status, 200);
+  assert.deepEqual(del.body.rides.map((r) => r.id), [r2.summary.id]);
+  assert.deepEqual(await r2Keys(a.id), [`${a.id}/rides/${r2.summary.id}.json`]);
+  assert.equal((await api(`/rides/${r1.summary.id}`, { jar: a.jar })).status, 404);
+  assert.equal((await api('/rides/delete', { jar: a.jar, body: { ids: [r1.summary.id] } })).status, 200, 'again: nothing to do');
+});
+
+test('data API: writes are same-origin JSON POSTs only, even signed in; reads are GET only', async () => {
+  const a = await account('rider');
+  const ride = makeRide({ start: '2026-11-27T06:00:00Z' }); // a full hour: refusals come back after the upload too
+  const tries = [
+    [{ origin: 'https://evil.example' }, 403, 'cross_origin'],
+    [{ origin: null }, 403, 'cross_origin'],
+    [{ headers: { 'sec-fetch-site': 'cross-site' } }, 403, 'cross_origin'],
+    [{ headers: { 'sec-fetch-site': 'same-site' } }, 403, 'cross_origin'],
+    [{ headers: { 'content-type': 'text/plain' } }, 415, 'json_only'],
+    [{ headers: { 'content-type': 'application/x-www-form-urlencoded' } }, 415, 'json_only'],
+  ];
+  for (const [path, body] of [['/rides/save', { rides: [ride] }], ['/rides/delete', { ids: [ride.summary.id] }], ['/plan', { version: 0, doc: {} }], ['/notes', { version: 0, doc: 'x' }]]) {
+    for (const [o, status, error] of tries) {
+      assert.deepEqual(await api(path, { jar: a.jar, body, ...o }).then((r) => [r.status, r.body]), [status, { error }], `${path} ${JSON.stringify(o)}`);
+    }
+    // a cross-origin write is refused before the session: same answer signed out
+    assert.equal((await api(path, { body, origin: 'https://evil.example' })).status, 403);
+  }
+  assert.deepEqual(await api('/rides/save', { jar: a.jar, method: 'GET' }).then((r) => [r.status, r.body]), [405, { error: 'post_only' }]);
+  assert.deepEqual(await api('/rides', { jar: a.jar, body: {} }).then((r) => [r.status, r.body]), [405, { error: 'get_only' }]);
+  assert.equal((await api('/me', { jar: a.jar, method: 'DELETE' })).status, 405);
+  assert.equal((await api('/plans', { jar: a.jar })).status, 404);
+  assert.deepEqual(await rideRows(a.id), []);
+  assert.equal((await w.db.prepare('SELECT COUNT(*) AS n FROM docs WHERE user_id = ?1').bind(a.id).first()).n, 0);
+});
+
+/** Median CPU milliseconds of fn over runs (after warming up), and the first, cold run. */
+function cpuMs(fn, runs = 25) {
+  const one = () => { const t = process.cpuUsage(); fn(); const c = process.cpuUsage(t); return (c.user + c.system) / 1000; };
+  const cold = one();
+  for (let i = 0; i < 5; i++) fn();
+  const xs = Array.from({ length: runs }, one).sort((x, y) => x - y);
+  return { cold, median: xs[Math.floor(runs / 2)] };
+}
+
+test('data API: a 1-hour ride saves well under the free plan\'s 10 ms of CPU, and a full batch under it', (t) => {
+  const hour = JSON.stringify({ rides: [makeRide({ start: '2026-11-28T06:00:00Z' })] });
+  const one = cpuMs(() => assert.ok('rides' in prepareRides(hour)));
+  // the biggest batch a client may send: rides packed to batchBytes
+  const rides = [];
+  for (let i = 0; JSON.stringify({ rides: [...rides, makeRide({ minutes: 50, start: `2026-11-0${i + 1}T06:00:00Z` })] }).length <= LIMITS.batchBytes; i++) rides.push(makeRide({ minutes: 50, start: `2026-11-0${i + 1}T06:00:00Z` }));
+  const batch = JSON.stringify({ rides });
+  const full = cpuMs(() => assert.ok('rides' in prepareRides(batch)));
+  const alone = JSON.stringify({ rides: [makeRide({ minutes: 4 * 60, start: '2026-11-15T06:00:00Z' })] });
+  assert.ok(alone.length <= LIMITS.rideBytes + 1000, `4 hours: ${alone.length}`);
+  const big = cpuMs(() => assert.ok('rides' in prepareRides(alone)));
+  t.diagnostic(`1-hour ride ${(hour.length / 1024).toFixed(0)} KB: ${one.median.toFixed(2)} ms (cold ${one.cold.toFixed(2)}); `
+    + `batch of ${rides.length} at ${(batch.length / 1024).toFixed(0)} KB: ${full.median.toFixed(2)} ms (cold ${full.cold.toFixed(2)}); `
+    + `4-hour ride alone ${(alone.length / 1024).toFixed(0)} KB: ${big.median.toFixed(2)} ms`);
+  // the session check adds 1 to 2 ms (server/README.md); the rest of the request is waiting on D1 and R2
+  assert.ok(one.median < 3, `1-hour ride: ${one.median} ms`);
+  assert.ok(full.median < 6, `full batch: ${full.median} ms`);
+  assert.ok(big.median < 7, `4-hour ride alone: ${big.median} ms`);
+});
+
+/** D1 with a count of the statements run (a batch counts each statement), for the free plan's 50 per request. */
+function countQueries(db) {
+  let n = 0;
+  const real = new WeakMap();
+  const call = (t, k) => { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; };
+  const wrap = (st) => {
+    const p = new Proxy(st, {
+      get(t, k) {
+        if (k === 'bind') return (...a) => wrap(t.bind(...a));
+        if (['first', 'all', 'run', 'raw'].includes(k)) return (...a) => { n++; return t[k](...a); };
+        return call(t, k);
+      },
+    });
+    real.set(p, st);
+    return p;
+  };
+  const proxy = new Proxy(db, {
+    get(t, k) {
+      if (k === 'prepare') return (sql) => wrap(t.prepare(sql));
+      if (k === 'batch') return (list) => { n += list.length; return t.batch(list.map((s) => real.get(s) ?? s)); };
+      return call(t, k);
+    },
+  });
+  return { db: proxy, take() { const x = n; n = 0; return x; } };
+}
+
+test('data API: every endpoint stays well under 50 D1 queries per request, session check included', async (t) => {
+  const a = await account('rider');
+  const c = countQueries(w.db);
+  // the same handler and Better Auth the Worker runs, in Node, on the test's D1 and R2 (both counted together)
+  const auth = betterAuth(authOptions({ ...TEST_ENV, DB: c.db, RIDES: null }));
+  const env = { ...TEST_ENV, DB: c.db, RIDES: await w.mf.getR2Bucket('RIDES') };
+  const deps = { getSession: (headers) => auth.api.getSession({ headers }) };
+  const call = async (path, body) => {
+    const headers = { cookie: a.jar.header() };
+    if (body !== undefined) Object.assign(headers, { 'content-type': 'application/json', origin: BASE });
+    const res = await dataApi(new Request(`${BASE}/api${path}`, { method: body === undefined ? 'GET' : 'POST', headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }), env, deps);
+    await res.arrayBuffer();
+    return { status: res.status, queries: c.take() };
+  };
+  // Better Auth reads the schema once per instance (sqlite_master, pragma_table_info): in the Worker that is once per
+  // isolate, not per request. Counted on its own, then every request after it.
+  await auth.api.getSession({ headers: new Headers({ cookie: a.jar.header() }) });
+  const warmUp = c.take();
+  assert.ok(warmUp <= 20, `Better Auth warm-up: ${warmUp} queries`);
+  const ten = Array.from({ length: LIMITS.batchRides }, (_, i) => makeRide({ minutes: 5, start: `2026-10-${String(i + 1).padStart(2, '0')}T06:00:00Z` }));
+  const steps = [
+    ['GET /me', '/me'], ['POST /rides/save (10 rides)', '/rides/save', { rides: ten }], ['GET /rides', '/rides'],
+    ['GET /rides/<id>', `/rides/${ten[0].summary.id}`], ['POST /plan create', '/plan', { version: 0, doc: { days: {} } }],
+    ['POST /plan stale', '/plan', { version: 7, doc: { days: {} } }], ['GET /plan', '/plan'],
+    ['POST /rides/delete (10 ids)', '/rides/delete', { ids: ten.map((r) => r.summary.id) }],
+  ];
+  const seen = [];
+  for (const [name, path, body] of steps) {
+    const r = await call(path, body);
+    assert.ok(r.status === 200 || (name.includes('stale') && r.status === 409), `${name}: ${r.status}`);
+    seen.push(`${name} ${r.queries}`);
+    assert.ok(r.queries <= 13, `${name}: ${r.queries} queries`);
+  }
+  t.diagnostic(`D1 queries: Better Auth warm-up ${warmUp} (once per isolate), then ${seen.join(', ')}`);
 });
