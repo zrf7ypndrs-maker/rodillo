@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Join Rodillo</title>
+  <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    /* Rodillo look (css/app.css): paper and ink, Archivo across its width axis, no brand color. */
+    @font-face { font-family: "Archivo"; src: url("/fonts/archivo.woff2") format("woff2"); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; }
+    :root {
+      --paper: #eceeeb; --sheet: #fbfcfa; --sheet2: #eef1ed; --rule: #dfe3de; --ink: #16181b; --muted: #5f666c; --faint: #8d949a;
+      --press: #000; --bad: #cf2f3b; --bad-bg: #fbe1e3; --ok-bg: #dff3e6; --ok-ink: #0f6e3a;
+      --card-shadow: 0 1px 2px rgba(22, 24, 27, .04), 0 10px 30px rgba(22, 24, 27, .06);
+      font-family: "Archivo", system-ui, -apple-system, sans-serif; font-stretch: 100%; color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --paper: #050606; --sheet: #111413; --sheet2: #1b1f1d; --rule: #202523; --ink: #eef1ec; --muted: #98a09a; --faint: #69716b;
+        --press: #fff; --bad: #ff5c66; --bad-bg: #3a1519; --ok-bg: #12301f; --ok-ink: #7be3a6; --card-shadow: none; color-scheme: dark; }
+    }
+    html, body { margin: 0; min-height: 100%; background: var(--paper); color: var(--ink); }
+    body { display: grid; grid-template-columns: minmax(0, 440px); justify-content: center; align-content: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+    main { width: 100%; max-width: 440px; }
+    .brand { font-size: 30px; font-weight: 850; font-stretch: 125%; letter-spacing: -0.035em; display: flex; align-items: center; gap: 12px; line-height: 1; margin: 0 0 28px 4px; }
+    .logo { width: 52px; height: 21px; flex: none; margin-bottom: 2px; background: var(--ink);
+      -webkit-mask: url("/icons/pin.svg") center / contain no-repeat; mask: url("/icons/pin.svg") center / contain no-repeat; }
+    .card { background: var(--sheet); border-radius: 24px; padding: 30px 28px 28px; box-shadow: var(--card-shadow); border: 1px solid var(--rule); }
+    h1 { font-size: 27px; font-weight: 800; font-stretch: 112%; letter-spacing: -0.02em; margin: 0 0 10px; line-height: 1.1; }
+    p { margin: 0 0 22px; font-size: 16px; line-height: 1.45; color: var(--muted); }
+    p:empty { display: none; }
+    .card[data-tone="done"] p { margin-bottom: 0; }
+    .card[data-tone="problem"] h1::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--bad); margin: 0 10px 4px 0; vertical-align: middle; }
+    .card[data-tone="done"] h1::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--ok-ink); margin: 0 10px 4px 0; vertical-align: middle; }
+    form { display: flex; gap: 8px; margin: 0 0 14px; }
+    input { flex: 1; min-width: 0; font: inherit; font-size: 20px; font-weight: 700; font-stretch: 85%; letter-spacing: .08em; text-transform: uppercase;
+      padding: 11px 16px; border-radius: 14px; border: 1.5px solid var(--rule); background: var(--paper); color: var(--ink); }
+    input::placeholder { color: var(--faint); }
+    input:focus-visible, button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+    button { font: inherit; cursor: pointer; border-radius: 999px; border: 1.5px solid var(--rule); background: var(--sheet); color: var(--ink);
+      padding: 12px 22px; font-size: 16px; font-weight: 650; transition: background .12s, border-color .12s; }
+    button:hover { border-color: var(--ink); }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: .5; cursor: default; transform: none; }
+    button.primary { width: 100%; background: var(--ink); border-color: var(--ink); color: var(--sheet); display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 22px; }
+    button.primary:hover { background: var(--press); border-color: var(--press); }
+    .g { width: 18px; height: 18px; flex: none; }
+    button.link { border: 0; background: none; padding: 6px 0; font-size: 15px; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+    button.link:hover { color: var(--ink); }
+    .foot { margin: 18px 4px 0; font-size: 13px; color: var(--faint); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand"><span class="logo"></span>rodillo</div>
+    <section class="card" id="card" data-tone="idle" aria-live="polite">
+      <h1 id="title">Checking your invite</h1>
+      <p id="body"></p>
+      <form id="code-form" hidden>
+        <label for="code" hidden>Invite code</label>
+        <input id="code" name="code" placeholder="K7M2-QX9P" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" inputmode="text">
+        <button type="submit">Check</button>
+      </form>
+      <button class="primary" id="google" hidden>
+        <svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.6 12.23c0-.68-.06-1.36-.18-2.02H12v3.83h5.39a4.6 4.6 0 0 1-2 3.02v2.5h3.23c1.9-1.74 2.98-4.3 2.98-7.33Z"/><path fill="currentColor" opacity=".8" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.23-2.5c-.9.6-2.04.95-3.39.95-2.6 0-4.8-1.76-5.6-4.12H3.08v2.58A10 10 0 0 0 12 22Z"/><path fill="currentColor" opacity=".6" d="M6.4 13.9a6 6 0 0 1 0-3.8V7.52H3.08a10 10 0 0 0 0 8.96L6.4 13.9Z"/><path fill="currentColor" opacity=".7" d="M12 5.98c1.47 0 2.79.5 3.83 1.5l2.86-2.86A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.92 5.52L6.4 10.1C7.2 7.74 9.4 5.98 12 5.98Z"/></svg>
+        <span>Continue with Google</span>
+      </button>
+      <button class="link" id="sign-in" hidden>Already have an account? Sign in</button>
+    </section>
+    <p class="foot">Rodillo uses your Google name and email address only.</p>
+  </main>
+  <script type="module" src="/join.js"></script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+# Tests and deploys the rodillo-api Worker (server/) on every push to `launch` that touches it.
+# main's Deploy workflow (pages.yml) is untouched and keeps serving today's app.
+#
+# Needs these repository secrets (Settings > Secrets and variables > Actions), never in the code:
+#   CLOUDFLARE_API_TOKEN   Workers Scripts, D1 and R2 edit, for this Cloudflare account only
+#   GOOGLE_CLIENT_ID       Google OAuth Web client
+#   GOOGLE_CLIENT_SECRET   Google OAuth Web client
+#   BETTER_AUTH_SECRET     32+ random characters; changing it signs everyone out
+# and server/wrangler.toml's D1 database_id. Until they're set the test job passes and the deploy job fails,
+# saying which one is missing.
+name: Server
+
+on:
+  push:
+    branches: [launch]
+    paths: ['server/**', '.github/workflows/server.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Deploys run one at a time, in push order (a migration must never race the code that needs it).
+concurrency:
+  group: server-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Test (local D1 and a fake Google, in workerd)
+        run: npm test
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/launch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Check secrets and database id are set
+        run: |
+          missing=""
+          for s in CLOUDFLARE_API_TOKEN GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET BETTER_AUTH_SECRET; do
+            [ -n "${!s}" ] || missing="$missing $s"
+          done
+          [ -n "$missing" ] && echo "::error::Missing repository secrets:$missing" && exit 1
+          [ ${#BETTER_AUTH_SECRET} -ge 32 ] || { echo "::error::BETTER_AUTH_SECRET must be at least 32 characters"; exit 1; }
+          if grep -q 'database_id = "00000000-0000-0000-0000-000000000000"' wrangler.toml; then
+            echo "::error::Set the D1 database_id in server/wrangler.toml"; exit 1
+          fi
+          echo "All set."
+      - name: Apply D1 migrations
+        run: npx wrangler d1 migrations apply rodillo --remote
+      - name: Deploy the Worker with its secrets
+        run: |
+          f="$RUNNER_TEMP/secrets.json"
+          trap 'rm -f "$f"' EXIT
+          node -e 'const e = process.env; require("fs").writeFileSync(process.argv[1], JSON.stringify({ GOOGLE_CLIENT_ID: e.GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET: e.GOOGLE_CLIENT_SECRET, BETTER_AUTH_SECRET: e.BETTER_AUTH_SECRET }), { mode: 0o600 })' "$f"
+          npx wrangler deploy --secrets-file "$f"
+      - name: Check it answers
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS https://rodillo-api.zrf7ypndrs.workers.dev/api/health; then echo; exit 0; fi
+            sleep 10
+          done
+          echo "::error::rodillo-api.zrf7ypndrs.workers.dev/api/health did not answer"; exit 1

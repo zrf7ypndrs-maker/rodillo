@@ -1,0 +1,26 @@
+{
+  "name": "rodillo-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Rodillo backend Worker (Cloudflare): sign-in, invites, rider data",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=spec test/unit.mjs test/worker.mjs",
+    "typecheck": "tsc -p . && tsc -p public",
+    "schema": "node tools/auth-schema.mjs --check",
+    "build": "wrangler deploy --dry-run --outdir .tmp/build",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "better-auth": "^1.7.29"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "miniflare": "^4.20260730.0",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.169.1"
+  }
+}

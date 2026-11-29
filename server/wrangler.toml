@@ -1,0 +1,38 @@
+# rodillo-api: the Rodillo backend Worker. Deployed by .github/workflows/server.yml on pushes to `launch`
+# (wrangler deploy), never from the dashboard. Free plan: 10 ms CPU per request, D1 and R2 free tiers, no KV.
+name = "rodillo-api"
+main = "src/index.js"
+compatibility_date = "2026-07-30"
+# Better Auth keeps per-request state in AsyncLocalStorage (node:async_hooks).
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+BETTER_AUTH_URL = "https://rodillo-api.zrf7ypndrs.workers.dev"
+# Secrets (set by the deploy workflow from GitHub secrets, never in this file):
+# GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, BETTER_AUTH_SECRET
+
+# Users, sessions, invites, plans, settings, ride summaries. Schema: migrations/ (applied by the workflow).
+# database_id is not a secret: it only works with an API token for this Cloudflare account.
+[[d1_databases]]
+binding = "DB"
+database_name = "rodillo"
+database_id = "00000000-0000-0000-0000-000000000000" # SET ME: Cloudflare > D1 > rodillo > Database ID
+migrations_dir = "migrations"
+
+# Ride files (FIT / JSON), one object per ride, keys under <user id>/.
+[[r2_buckets]]
+binding = "RIDES"
+bucket_name = "rodillo-rides"
+
+# Static files (the /join page now, the whole app at cutover). Served before the Worker runs, free and unlimited;
+# /join finds public/join.html. Anything not found falls through to the Worker.
+[assets]
+directory = "public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[observability]
+enabled = true

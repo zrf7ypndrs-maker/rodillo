@@ -1,0 +1,17 @@
+{
+  // npm run typecheck: the Worker code (src/) against Cloudflare's runtime types. No build step: wrangler bundles
+  // the JS as it is. public/ (browser code) has its own tsconfig with the DOM types.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "skipLibCheck": true,
+    "types": ["@cloudflare/workers-types"]
+  },
+  "include": ["src/**/*.js"]
+}
