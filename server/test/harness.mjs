@@ -22,6 +22,12 @@ export const STAMP = '202611291200';
 
 /** wrangler deploy --dry-run: the exact bundle a deploy would upload, after building the assets it serves. */
 let siteBuilt = false;
+/** wrangler.toml's run_worker_first: the paths that reach the Worker before the static files (the app's HTML). */
+export function runWorkerFirst() {
+  const m = fs.readFileSync(path.join(root, 'wrangler.toml'), 'utf8').match(/^run_worker_first\s*=\s*(\[.*\])\s*$/m);
+  return m ? JSON.parse(m[1]) : [];
+}
+
 export function build() {
   if (!siteBuilt) buildSite(STAMP); // once per process: a second worker must not rebuild under a running one
   siteBuilt = true;
@@ -104,7 +110,7 @@ export async function startWorker({ secrets = true } = {}) {
     compatibilityFlags: ['nodejs_compat'],
     d1Databases: { DB: 'rodillo-test' },
     r2Buckets: { RIDES: 'rodillo-rides-test' },
-    assets: { directory: SITE, binding: 'ASSETS', routerConfig: { has_user_worker: true }, assetConfig: { html_handling: 'auto-trailing-slash', not_found_handling: 'none' } },
+    assets: { directory: SITE, binding: 'ASSETS', routerConfig: { has_user_worker: true, static_routing: { user_worker: runWorkerFirst() } }, assetConfig: { html_handling: 'auto-trailing-slash', not_found_handling: 'none' } },
     bindings: secrets ? { ...TEST_ENV } : { BETTER_AUTH_URL: BASE },
     outboundService: (req) => google.fetch(req),
   });
@@ -128,7 +134,7 @@ export async function startWorker({ secrets = true } = {}) {
    * @param {{ code?: string, jar: Jar, ip?: string }} o
    */
   async function startGoogle({ code, jar, ip }) {
-    const body = { provider: 'google', callbackURL: '/join?done=1', errorCallbackURL: code ? `/join?code=${code}` : '/join' };
+    const body = { provider: 'google', callbackURL: '/?signin=done', errorCallbackURL: code ? `/join?code=${code}` : '/join' };
     if (code !== undefined) body.additionalData = { invite: code };
     const res = await request('/api/auth/sign-in/social', {
       method: 'POST', jar, ip, headers: { 'content-type': 'application/json', origin: BASE }, body: JSON.stringify(body),

@@ -16,6 +16,7 @@ const bust = (spec) => `${spec.replace(/\?v=[^'"]*$/, '')}?v=${stamp}`;
 let changed = 0;
 const rewrite = (file, fn) => {
   const p = path.join(root, file);
+  if (!fs.existsSync(p)) return; // the Worker's copy has no whoop.html (server/tools/site.mjs)
   const before = fs.readFileSync(p, 'utf8');
   const after = fn(before);
   if (after !== before) { fs.writeFileSync(p, after); changed++; }

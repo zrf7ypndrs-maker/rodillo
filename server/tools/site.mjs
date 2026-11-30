@@ -12,8 +12,9 @@ const server = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..
 const repo = path.resolve(server, '..');
 export const SITE = path.join(server, '.site');
 
-/** What the app loads, as GitHub Pages serves it today (pages.yml deploys the repo minus tooling). */
-export const APP_FILES = ['index.html', 'whoop.html', 'privacy.html', 'manifest.webmanifest', 'css', 'js', 'fonts', 'icons', 'workouts', 'plans', 'sounds'];
+/** What the app loads, as GitHub Pages serves it today (pages.yml deploys the repo minus tooling), minus whoop.html:
+ *  WHOOP is paused and that page only works with GitHub and the github.io address (launch session 5). */
+export const APP_FILES = ['index.html', 'privacy.html', 'manifest.webmanifest', 'css', 'js', 'fonts', 'icons', 'workouts', 'plans', 'sounds'];
 /** public/ files that are build config, not assets. */
 const SKIP = new Set(['tsconfig.json']);
 
@@ -54,7 +55,7 @@ export function buildSite(stamp = new Date().toISOString().replace(/\D/g, '').sl
  * @param {string} dir @param {string} stamp
  */
 export function checkStamp(dir, stamp) {
-  const files = ['index.html', 'whoop.html', ...walk(path.join(dir, 'js')).map((f) => path.join('js', f))];
+  const files = ['index.html', ...walk(path.join(dir, 'js')).map((f) => path.join('js', f))];
   const ids = new Set();
   for (const f of files) {
     const s = fs.readFileSync(path.join(dir, f), 'utf8');

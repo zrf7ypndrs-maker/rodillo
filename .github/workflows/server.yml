@@ -16,7 +16,7 @@ on:
   push:
     branches: [launch]
     # server/tools/site.mjs APP_FILES, plus the stamp tool and this file
-    paths: ['server/**', '.github/workflows/server.yml', 'index.html', 'whoop.html', 'privacy.html', 'manifest.webmanifest',
+    paths: ['server/**', '.github/workflows/server.yml', 'index.html', 'privacy.html', 'manifest.webmanifest',
       'css/**', 'js/**', 'fonts/**', 'icons/**', 'workouts/**', 'plans/**', 'sounds/**', 'tools/stamp.mjs']
   workflow_dispatch:
 
@@ -126,13 +126,18 @@ jobs:
             sleep 10
           done
           echo "::error::rodillo-api.zrf7ypndrs.workers.dev/api/health did not answer"; exit 1
-      - name: Check the root serves the app with this build's stamp
+      - name: Check this build is live and the root is locked
+        # Since launch session 5 the root serves the app only with a session: signed out (this check) it must be the
+        # sign-in page with none of the app. The build's stamp is checked on the app's JS, which stays static.
         run: |
+          site=https://rodillo-api.zrf7ypndrs.workers.dev
           for i in 1 2 3 4 5 6; do
-            page=$(curl -fsS -H 'cache-control: no-cache' https://rodillo-api.zrf7ypndrs.workers.dev/ || true)
-            if echo "$page" | grep -q "js/app.js?v=$STAMP" && echo "$page" | grep -q "css/app.css?v=$STAMP"; then
-              curl -fsS "https://rodillo-api.zrf7ypndrs.workers.dev/js/app.js?v=$STAMP" | grep -q "?v=$STAMP" && { echo "App live, build $STAMP"; exit 0; }
+            page=$(curl -fsS -H 'cache-control: no-cache' "$site/" || true)
+            js=$(curl -fsS -H 'cache-control: no-cache' "$site/js/app.js" || true)
+            if echo "$page" | grep -q "Rodillo is invite-only" && ! echo "$page" | grep -q "js/app.js" \
+              && echo "$js" | grep -q "ui.js?v=$STAMP" && curl -fsS -o /dev/null "$site/privacy"; then
+              echo "App live, build $STAMP, root locked"; exit 0
             fi
             sleep 10
           done
-          echo "::error::The root does not serve build $STAMP"; exit 1
+          echo "::error::Build $STAMP is not live, or the root is not the sign-in page signed out"; exit 1

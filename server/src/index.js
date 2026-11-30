@@ -10,6 +10,8 @@
 //                       the rider's own data, signed in only; reads GET, writes same-origin POSTs (src/data.js,
 //                       server/API.md)
 //   GET /admin          the admin page for an admin, a plain "not allowed" page for everyone else (src/pages.js)
+//   GET /, /index.html  the app's HTML for a signed-in rider, the sign-in page for everyone else (APP_PAGES: these
+//                       reach the Worker first, wrangler.toml run_worker_first; one Worker request per visit)
 //   everything else     static files, served before the Worker runs: the app (copied in at build time by
 //                       tools/site.mjs, stamped) with /join and the admin scripts from public/ on top
 //
@@ -19,7 +21,7 @@ import { getAuth } from './auth.js';
 import { attemptKey, checkInvite } from './invites.js';
 import { adminApi, whoIs } from './admin.js';
 import { DATA_PATH, dataApi } from './data.js';
-import { PAGE_HEADERS, adminPage, notAllowedPage } from './pages.js';
+import { APP_PAGES, PAGE_HEADERS, adminPage, notAllowedPage, signInPage } from './pages.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 
@@ -60,6 +62,7 @@ export default {
       if (who?.role === 'admin') return new Response(adminPage(), { headers: PAGE_HEADERS });
       return new Response(notAllowedPage({ signedIn: !!who, email: who?.email }), { status: who ? 403 : 401, headers: PAGE_HEADERS });
     }
+    if (APP_PAGES.includes(path)) return appPage(req, env);
     if (path === '/api/invite' && req.method === 'GET') {
       const key = await attemptKey(req.headers.get('cf-connecting-ip'), env.BETTER_AUTH_SECRET);
       const { status, bound } = await checkInvite(env.DB, { input: url.searchParams.get('code'), key });
@@ -69,3 +72,20 @@ export default {
     return json({ error: 'not_found' }, 404);
   },
 };
+
+/**
+ * The root: the app for a signed-in rider (its static HTML, never kept by a shared cache), the sign-in page for
+ * everyone else, including a session that was revoked or ran out. No app screens and no demo without a session.
+ * @param {Request} req @param {Env} env
+ */
+async function appPage(req, env) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'get_only' }, 405);
+  if (missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);
+  const session = await sessionOf(env)(req.headers).catch(() => null);
+  if (!session?.user?.id || !env.ASSETS) return new Response(req.method === 'HEAD' ? null : signInPage(), { headers: PAGE_HEADERS });
+  const res = await env.ASSETS.fetch(req);
+  const out = new Response(res.body, res);
+  out.headers.set('cache-control', 'private, no-cache');
+  out.headers.append('vary', 'cookie');
+  return out;
+}

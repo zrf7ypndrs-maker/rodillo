@@ -1,5 +1,6 @@
 // @ts-check
-// The /admin page shells, rendered by the Worker after it has checked the session and the role.
+// The /admin page shells, rendered by the Worker after it has checked the session and the role, and the sign-in page
+// the root serves without a session (signInPage).
 // They are not static assets on purpose: /admin has no file, so the request always reaches the Worker, and only an
 // admin gets the admin page. The words and the browser code are in public/admin.js and public/admin-view.js
 // (static, harmless without an admin session: every endpoint checks the role again).
@@ -82,6 +83,38 @@ export function notAllowedPage({ signedIn, email = null }) {
     </section>
   </main>
   ${signedIn ? '' : '<script type="module" src="/admin.js"></script>'}
+</body>
+</html>`;
+}
+
+/**
+ * The app's HTML: only these paths reach the Worker before the static files (wrangler.toml run_worker_first; the
+ * Worker test checks the two lists match). JS, CSS, fonts, sounds and the workouts stay plain static files.
+ */
+export const APP_PAGES = ['/', '/index.html', '/index'];
+
+const GOOGLE = '<svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.6 12.23c0-.68-.06-1.36-.18-2.02H12v3.83h5.39a4.6 4.6 0 0 1-2 3.02v2.5h3.23c1.9-1.74 2.98-4.3 2.98-7.33Z"/><path fill="currentColor" opacity=".8" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.23-2.5c-.9.6-2.04.95-3.39.95-2.6 0-4.8-1.76-5.6-4.12H3.08v2.58A10 10 0 0 0 12 22Z"/><path fill="currentColor" opacity=".6" d="M6.4 13.9a6 6 0 0 1 0-3.8V7.52H3.08a10 10 0 0 0 0 8.96L6.4 13.9Z"/><path fill="currentColor" opacity=".7" d="M12 5.98c1.47 0 2.79.5 3.83 1.5l2.86-2.86A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.92 5.52L6.4 10.1C7.2 7.74 9.4 5.98 12 5.98Z"/></svg>';
+
+/**
+ * The page at the root for anyone without a session (launch session 5: the whole app is behind sign-in). No app
+ * screens, no demo: the logo, invite-only, Continue with Google, and a line for people with an invite link. The
+ * words are filled in by /signin.js from /signin-view.js (they depend on ?signin= and ?error=); the defaults here
+ * are the same words, so the page reads right before the script runs.
+ */
+export function signInPage() {
+  return `${HEAD('Rodillo')}
+<body data-page="app-signin">
+  <main class="narrow">
+    <div class="brand"><span class="logo"></span>rodillo</div>
+    <section class="card">
+      <h1 id="title">Rodillo is invite-only</h1>
+      <p id="body">Sign in with the Google account you joined with.</p>
+      <p class="error" id="signin-error" role="alert" hidden></p>
+      <button class="primary" id="signin" type="button">${GOOGLE}<span>Continue with Google</span></button>
+    </section>
+    <p class="foot">Got an invite link? Open it to join. <a href="/privacy">Privacy</a></p>
+  </main>
+  <script type="module" src="/signin.js"></script>
 </body>
 </html>`;
 }

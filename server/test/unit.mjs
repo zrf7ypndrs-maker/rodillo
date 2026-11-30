@@ -5,7 +5,8 @@ import { ALPHABET, CODE_LENGTH, inviteState, newCode, normalizeCode, normalizeEm
 import { joinView } from '../public/join-messages.js';
 import { createInput, listState, refuseRequest } from '../src/admin.js';
 import { actionsFor, countLine, detailLine, errorText, expiresIn, localDates, shareData, shareText } from '../public/admin-view.js';
-import { escapeHtml, notAllowedPage } from '../src/pages.js';
+import { escapeHtml, notAllowedPage, signInPage } from '../src/pages.js';
+import { signInView } from '../public/signin-view.js';
 import { migrationsSql } from '../tools/auth-schema.mjs';
 import { checkDoc, indexJson, readBody, rideKey, routeOf } from '../src/data.js';
 import { LIMITS } from '../src/limits.js';
@@ -75,11 +76,34 @@ test('/join says something clear for every way an invite can fail', () => {
   const done = joinView({ done: true, email: 'ana@example.com' });
   assert.equal(done.tone, 'done');
   assert.match(done.body, /ana@example\.com/);
+  assert.ok(done.open, 'Rodillo opens at the root now: a button to it');
+  assert.doesNotMatch(done.body, /soon|GitHub/);
+});
+
+test('the sign-in page at the root: invite-only, and a clear line for every way Google can come back', () => {
+  const plain = signInView();
+  assert.equal(plain.title, 'Rodillo is invite-only');
+  assert.equal(plain.error, '');
+  assert.match(signInView({ signin: 'failed', error: 'invite_missing' }).error, /isn't in Rodillo yet.*invite/);
+  assert.match(signInView({ error: 'invite_used' }).error, /invite/);
+  assert.match(signInView({ signin: 'failed', error: 'access_denied' }).error, /didn't finish/);
+  assert.match(signInView({ signin: 'failed' }).error, /didn't finish/);
+  assert.match(signInView({ signin: 'done' }).error, /cookies/);
+  for (const v of [plain, signInView({ signin: 'done' }), signInView({ error: 'x' })]) assert.doesNotMatch(`${v.title} ${v.body} ${v.error}`, /GitHub|demo/i);
+});
+
+test('the sign-in page has no app in it and links the privacy page', () => {
+  const html = signInPage();
+  assert.match(html, /Rodillo is invite-only/);
+  assert.match(html, /Continue with Google/);
+  assert.match(html, /invite link/);
+  assert.match(html, /href="\/privacy"/);
+  assert.doesNotMatch(html, /js\/app\.js|Demo/);
 });
 
 test('nothing written for Agustín has an em dash', async () => {
   const fs = await import('node:fs');
-  const files = ['public/join.html', 'public/join-messages.js', 'public/join.js', 'public/admin.js', 'public/admin-view.js', 'public/admin.css', 'src/auth.js', 'src/index.js', 'src/invites.js', 'src/admin.js', 'src/pages.js', 'tools/site.mjs', 'migrations/0004_roles.sql', 'README.md'];
+  const files = ['public/join.html', 'public/join-messages.js', 'public/join.js', 'public/admin.js', 'public/admin-view.js', 'public/admin.css', 'public/signin.js', 'public/signin-view.js', 'src/auth.js', 'src/index.js', 'src/invites.js', 'src/admin.js', 'src/pages.js', 'tools/site.mjs', 'migrations/0004_roles.sql', 'README.md'];
   for (const f of files) assert.ok(!fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').includes(String.fromCharCode(0x2014)), f);
 });
 

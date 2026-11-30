@@ -11,6 +11,7 @@
  * @property {boolean} google   show Continue with Google (with the code)
  * @property {boolean} signIn   show "Already have an account? Sign in"
  * @property {boolean} field    show the code field
+ * @property {boolean} [open]   show Open Rodillo (the app at the root)
  */
 
 const ASK = 'Ask for a new invite.';
@@ -67,8 +68,8 @@ export function joinView({ status = null, error = null, bound = false, code = nu
   if (done) {
     return {
       tone: 'done', title: "You're in",
-      body: `${email ? `Signed in as ${email}. ` : ''}Rodillo opens at this address soon; you'll get the link.`,
-      google: false, signIn: false, field: false,
+      body: `${email ? `Signed in as ${email}. ` : ''}Rodillo is ready.`,
+      google: false, signIn: false, field: false, open: true,
     };
   }
   const why = error ? (error.startsWith('invite_') ? error.slice(7) : PROBLEMS[error] ? error : 'failed') : status;

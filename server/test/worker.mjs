@@ -35,7 +35,7 @@ test('valid invite: a new Google account joins, and the invite is used up by tha
   const p = person('Ana.Join@Example.com');
   const r = await w.signIn({ code: inv.code, profile: p, ip: ipOf() });
   assert.equal(r.error, null, `joined (got ${r.location})`);
-  assert.equal(r.location.pathname + r.location.search, '/join?done=1');
+  assert.equal(r.location.pathname + r.location.search, '/?signin=done');
   assert.equal(r.session?.user?.email, 'ana.join@example.com');
   const used = await row(inv.code);
   assert.equal(used.used_by, r.session.user.id, 'used_by is the new account');
@@ -215,7 +215,8 @@ test('before the secrets are added the Worker still starts, and says what is mis
     assert.equal(r.status, 503);
     assert.equal((await r.json()).error, 'not_configured');
     assert.equal((await bare.request('/join')).status, 200);
-    assert.equal((await bare.request('/')).status, 200, 'the app is static: it loads without secrets');
+    assert.equal((await bare.request('/')).status, 503, 'the app needs the session check, so the secrets');
+    assert.equal((await bare.request('/privacy')).status, 200, 'static files load without secrets');
     assert.equal((await bare.request('/admin')).status, 503);
   } finally {
     await bare.dispose();
@@ -389,8 +390,61 @@ test('/admin: the admin page for the admin, a plain not-allowed page for everyon
   assert.equal((await w.request('/admin', { method: 'POST' })).status, 405);
 });
 
-test('the app is served at the root with one build stamp, next to /join, /admin and /api/auth', async () => {
-  const root = await w.request('/');
+/** The sign-in page's marks: the words and the button, and none of the app. @param {string} html */
+const isSignInPage = (html) => /Rodillo is invite-only/.test(html) && /Continue with Google/.test(html) && /src="\/signin\.js"/.test(html)
+  && !/js\/app\.js/.test(html) && !/Demo mode/.test(html);
+
+test('signed out, the root and /index.html get only the sign-in page: no app screens, no demo', async () => {
+  for (const p of ['/', '/index.html', '/index', '/?signin=failed&error=invite_missing', '/?signin=done']) {
+    const res = await w.request(p);
+    assert.equal(res.status, 200, p);
+    assert.match(res.headers.get('content-type'), /text\/html/, p);
+    assert.equal(res.headers.get('cache-control'), 'no-store', p);
+    assert.ok(isSignInPage(await res.text()), p);
+  }
+  const forged = await w.request('/', { headers: { cookie: 'better-auth.session_token=forged.value' } });
+  assert.ok(isSignInPage(await forged.text()), 'a forged cookie is signed out');
+  assert.equal((await w.request('/', { method: 'POST' })).status, 405);
+  for (const p of ['/signin.js', '/signin-view.js', '/admin.css', '/icons/pin.svg', '/fonts/archivo.woff2']) assert.equal((await w.request(p)).status, 200, p);
+  // the privacy page stays public: Google's consent screen links to it
+  const privacy = await w.request('/privacy');
+  assert.equal(privacy.status, 200);
+  assert.match(await privacy.text(), /Privacy/);
+  // /join and /api keep working signed out; the old WHOOP page (GitHub only) isn't on this address
+  assert.match(await (await w.request('/join')).text(), /Join Rodillo/);
+  assert.equal((await w.request('/api/me')).status, 401);
+  assert.equal((await w.request('/whoop.html')).status, 404);
+});
+
+test('wrangler.toml sends exactly the app pages to the Worker first', async () => {
+  const { APP_PAGES } = await import('../src/pages.js');
+  const { runWorkerFirst } = await import('./harness.mjs');
+  assert.deepEqual(runWorkerFirst(), APP_PAGES);
+});
+
+test('a revoked or expired session gets the sign-in page again', async () => {
+  const a = await account('rider');
+  assert.ok(!isSignInPage(await (await w.request('/', { jar: a.jar })).text()), 'signed in: the app');
+  const kept = a.jar.header();
+  // revoked: signing out deletes the session; the old cookie no longer opens the app
+  const out = await w.request('/api/auth/sign-out', { method: 'POST', jar: a.jar, headers: { 'content-type': 'application/json', origin: BASE }, body: '{}' });
+  assert.equal(out.status, 200);
+  assert.ok(isSignInPage(await (await w.request('/', { headers: { cookie: kept } })).text()), 'revoked');
+  // expired: the session row is past its expiry
+  const b = await account('rider');
+  assert.ok(!isSignInPage(await (await w.request('/', { jar: b.jar })).text()));
+  await w.db.prepare('UPDATE session SET expiresAt = ?1 WHERE userId = ?2').bind(new Date(Date.now() - 60_000).toISOString(), b.id).run();
+  assert.ok(isSignInPage(await (await w.request('/', { jar: b.jar })).text()), 'expired');
+});
+
+test('signed in, the app is served at the root with one build stamp, next to /join, /admin and /api/auth', async () => {
+  const a = await account('rider');
+  const root = await w.request('/', { jar: a.jar });
+  assert.equal(root.headers.get('cache-control'), 'private, no-cache', 'never kept by a shared cache');
+  assert.match(root.headers.get('vary') || '', /cookie/i);
+  const idx = await w.request('/index.html', { jar: a.jar });
+  assert.ok([200, 307, 308].includes(idx.status), `/index.html ${idx.status}`);
+  if (idx.status === 200) assert.ok(!isSignInPage(await idx.text()));
   assert.equal(root.status, 200);
   assert.match(root.headers.get('content-type'), /text\/html/);
   const html = await root.text();
@@ -410,8 +464,8 @@ test('the app is served at the root with one build stamp, next to /join, /admin 
   for (const m of html.matchAll(/(?:href|src)="([^"#:]+)"/g)) {
     assert.equal((await w.request(`/${m[1]}`)).status, 200, m[1]);
   }
-  const idx = await (await w.request('/workouts/index.json')).json();
-  for (const f of idx.workouts) assert.equal((await w.request(`/workouts/${f}`)).status, 200, f);
+  const lib = await (await w.request('/workouts/index.json')).json();
+  for (const f of lib.workouts) assert.equal((await w.request(`/workouts/${f}`)).status, 200, f);
   for (const p of ['/plans/current.json', '/manifest.webmanifest', '/privacy', '/sounds/countdown-work.wav', '/css/app.css']) {
     assert.equal((await w.request(p)).status, 200, p);
   }
@@ -944,5 +998,10 @@ test('data API: every endpoint stays well under 50 D1 queries per request, sessi
     seen.push(`${name} ${r.queries}`);
     assert.ok(r.queries <= 13, `${name}: ${r.queries} queries`);
   }
+  // the root (launch session 5): the app's HTML costs one session check per visit
+  await auth.api.getSession({ headers: new Headers({ cookie: a.jar.header() }) });
+  const root = c.take();
+  assert.ok(root <= 3, `GET / session check: ${root} queries`);
+  seen.push(`GET / ${root}`);
   t.diagnostic(`D1 queries: Better Auth warm-up ${warmUp} (once per isolate), then ${seen.join(', ')}`);
 });

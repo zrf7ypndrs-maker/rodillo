@@ -29,7 +29,10 @@ bucket_name = "rodillo-rides"
 # Static files: the whole app plus /join and the admin scripts, built into .site by tools/site.mjs (npm run site;
 # never committed). Served before the Worker runs, free and unlimited; / finds .site/index.html, /join join.html.
 # /admin and /api/* have no file, so they always reach the Worker. Anything else not found falls through too (404).
+# run_worker_first: the app's HTML goes through the Worker, which checks the session (signed out = the sign-in page);
+# the same list as APP_PAGES in src/index.js. JS, CSS and the rest stay static.
 [assets]
+run_worker_first = ["/", "/index.html", "/index"]
 directory = ".site"
 binding = "ASSETS"
 html_handling = "auto-trailing-slash"

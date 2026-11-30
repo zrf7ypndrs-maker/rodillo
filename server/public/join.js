@@ -15,6 +15,7 @@ function show(v) {
   $('google').hidden = !v.google;
   $('sign-in').hidden = !v.signIn;
   $('code-form').hidden = !v.field;
+  $('open').hidden = !v.open;
   if (v.field) /** @type {HTMLInputElement} */ ($('code')).value = code;
 }
 
@@ -37,7 +38,7 @@ async function google(withCode) {
   /** @type {Record<string, unknown>} */
   const body = {
     provider: 'google',
-    callbackURL: '/join?done=1',
+    callbackURL: '/?signin=done', // straight into the app: first-run setup for a new rider
     errorCallbackURL: withCode && code ? `/join?code=${encodeURIComponent(code)}` : '/join',
   };
   if (withCode && code) body.additionalData = { invite: code };
@@ -70,4 +71,5 @@ async function start() {
 $('code-form').addEventListener('submit', (e) => { e.preventDefault(); check(/** @type {HTMLInputElement} */ ($('code')).value); });
 $('google').addEventListener('click', () => google(true));
 $('sign-in').addEventListener('click', () => google(false));
+$('open').addEventListener('click', () => { location.href = '/'; });
 start();

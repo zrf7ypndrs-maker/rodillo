@@ -78,3 +78,8 @@ button.danger[data-armed="1"] { background: var(--bad); border-color: var(--bad)
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+/* the sign-in page at the root (src/pages.js signInPage) */
+button.primary { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.g { width: 18px; height: 18px; flex: none; }
+.foot { margin: 18px 6px 0; font-size: 14px; color: var(--muted); }
+.foot a { color: var(--ink); text-underline-offset: 3px; }
