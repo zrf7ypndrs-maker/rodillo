@@ -10,7 +10,7 @@ import { flatten, parseZwo } from './engine/workout.js';
 import { encodeActivity } from './fit.js';
 import { buildRide, powerCurve, ftpFromRide } from './stats.js';
 import { ZONES, zoneOf } from './zones.js';
-import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange } from './sync.js';
+import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, afterSignOut } from './sync.js';
 import { ApiSync, PLAN_PATH, WORKOUTS_PATH } from './api-sync.js';
 import { reconcile, applyPending } from './settings-sync.js';
 import { ls, rides, docs } from './store.js';
@@ -1337,6 +1337,8 @@ async function leaveData() {
   try { await api.signOut(); } catch (e) { logMsg('sync', `sign-out on the server: ${e.message}`); } // offline: still forget here
   await forgetHere();
   refreshAfterSettings();
+  // the whole app is behind sign-in: load the page again and the Worker serves the sign-in page (not mid-ride)
+  if (afterSignOut({ riding: !!(app.session && !app.session.finished) }) === 'signin') location.replace(location.pathname);
   return true;
 }
 async function forgetHere() {

@@ -479,13 +479,13 @@ async function mineRun() {
   // safeguard, driven here through the DOM
   await page.$eval('#btn-new-wo', (b) => b.click());
   await page.waitForSelector('#builder:not(.hidden)', { timeout: 3000 });
-  await page.$eval('#btn-signout', (b) => b.click());
-  await page.waitForFunction(() => /Signed out on this browser/.test(document.querySelector('#account-row').textContent) && document.querySelector('#btn-signin')?.textContent === 'Continue with Google', null, { timeout: 3000 })
-    .catch(async () => fail(`after Sign out the Sync tab says ${await page.textContent('#account-row')}`));
+  // Sign out loads the page again: on the Worker that is the sign-in page (here, the static app signed out)
+  await Promise.all([page.waitForNavigation({ waitUntil: 'load', timeout: 5000 }), page.$eval('#btn-signout', (b) => b.click())])
+    .catch(async () => fail(`Sign out did not load the page again: ${await page.textContent('#account-row').catch(() => '')}`));
   await page.waitForFunction(() => /Signed out: your plan and history are private\. Continue with Google in/.test(document.querySelector('#today .plan-src')?.textContent || ''), null, { timeout: 3000 })
     .catch(() => fail('Today\'s hero not refreshed after signing out'));
   if (!(await page.isHidden('#builder')) || !(await page.isHidden('#kind-btn-mine')) || await page.locator('#mine-list .wo').count() || await lsGet(page, 'account') || server.signedIn) fail('signed out: builder still open, Mine still offered, the account kept or the session still on');
-  ok('desktop: Settings > Sync, Sign out: session ended on the server, builder closed, Mine hidden, Today signed out');
+  ok('desktop: Settings > Sync, Sign out: session ended on the server, the page loads again (the sign-in page on the Worker), builder closed, Mine hidden, Today signed out');
 
   // Signing out wipes this browser: private caches, ride files and settings go; a ride that never synced is asked
   // about first (Cancel keeps everything, the session included)
@@ -513,13 +513,11 @@ async function mineRun() {
   if (!(await lsGet(page, 'account')) || !server.signedIn || !(await lsGet(page, 'remoteIndex')) || await ridesHere() !== 1 || !/Signed in as/.test(await page.textContent('#account-row'))) fail('Cancel still signed out or wiped');
   await page.click('#settings [data-close]');
   await clearToken();
-  await page.click('#modal-ok');
-  await page.waitForFunction(() => /Signed out on this browser/.test(document.querySelector('#account-row').textContent), null, { timeout: 3000 });
+  await Promise.all([page.waitForNavigation({ waitUntil: 'load', timeout: 5000 }), page.click('#modal-ok')]).catch(() => fail('Sign out and delete did not load the page again'));
   const left = await page.evaluate((keys) => keys.filter((k) => localStorage.getItem(`rodillo.${k}`) !== null), [...Object.keys(PRIVATE), 'account']);
   const st = await lsGet(page, 'settings');
   const baseNow = JSON.stringify(await lsGet(page, 'settingsBase')); // rebuilt from the default settings at once
   if (left.filter((k) => k !== 'settingsBase').length || /262|Smoke/.test(baseNow) || await ridesHere() || st.ftp === 262 || st.riderName === 'Smoke') fail(`base ${baseNow}; `+`signed out but left behind: ${left.join()} rides ${await ridesHere()} ftp ${st.ftp} name ${st.riderName}`);
-  await page.click('#settings [data-close]');
   await page.click('#tabs button[data-tab="training"]');
   await page.waitForFunction(() => document.querySelector('#tab-training').classList.contains('locked') && /history is private/.test(document.querySelector('#sync-status').textContent), null, { timeout: 3000 })
     .catch(() => fail('Training not locked after sign-out'));
@@ -2207,10 +2205,8 @@ async function twoDevicesRun() {
   // signing out on the phone: nothing personal stays on its screen or in its storage, the photo included
   await p.click('#btn-settings');
   await p.click('#set-tabs button[data-stab="sync"]');
-  await p.click('#btn-signout');
-  await p.waitForFunction(() => /Signed out on this browser/.test(document.querySelector('#account-row').textContent), null, { timeout: 5000 })
-    .catch(async () => fail(`phone sign-out: ${await p.textContent('#account-row')}${await p.isVisible('#modal') ? ` / asked: ${await p.textContent('#modal')}` : ''}`));
-  await p.click('#settings [data-close]');
+  await Promise.all([p.waitForNavigation({ waitUntil: 'load', timeout: 5000 }), p.click('#btn-signout')])
+    .catch(async () => fail(`phone sign-out did not load the page again: ${await p.textContent('#account-row').catch(() => '')}${await p.isVisible('#modal').catch(() => false) ? ` / asked: ${await p.textContent('#modal')}` : ''}`));
   await p.click('#tabs button[data-tab="training"]');
   await p.waitForFunction(() => document.querySelector('#tab-training').classList.contains('locked'), null, { timeout: 3000 }).catch(() => fail('phone Training not locked after sign-out'));
   if (await p.locator('#ride-table [data-ride]').count() || await shownNow(p, '#training-cards')) fail('phone Training shows the history after sign-out');

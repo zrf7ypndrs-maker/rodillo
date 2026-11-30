@@ -72,6 +72,13 @@ export function accountRow(a) {
     : { state: 'in', who, button: 'Sign out', note: '' };
 }
 
+/**
+ * Where Sign out leaves the rider (launch session 5): the sign-in page (the page loads again and the Worker serves it
+ * without a session), unless a ride is in progress: that one stays on screen until it ends. Pure.
+ * @param {{ riding: boolean }} st @returns {'signin' | 'stay'}
+ */
+export const afterSignOut = ({ riding }) => (riding ? 'stay' : 'signin');
+
 /** What a sign-in error code from the server (?error=...) means for the rider. Pure. @param {string} code */
 export function signInError(code) {
   if (/^invite_/.test(code)) return "This Google account isn't in Rodillo yet. Rodillo is invite-only: open the link in your invite to join.";

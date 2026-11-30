@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { bests, normalizedPower, decoupling, buildRide, loadSeries, weekly, tssByZone, powerCurve, ftpEstimate, ftpFromRide, rideIdFor } from '../js/stats.js';
-import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, accountRow, signInError, KEEP_SYNCED_DAYS } from '../js/sync.js';
+import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, accountRow, signInError, afterSignOut, KEEP_SYNCED_DAYS } from '../js/sync.js';
 import { ApiSync, PLAN_PATH } from '../js/api-sync.js';
 import { fakeApi } from './fake-api.mjs';
 import { flatten } from '../js/engine/workout.js';
@@ -294,6 +294,8 @@ ok(`ride sync: ride file + index, no duplicate (${api.state.calls.length} API ca
   assert.equal(accountChange(null, { id: 'a' }), 'new');
   assert.equal(accountChange({ id: 'a', expired: true }, { id: 'a' }), 'same');
   assert.equal(accountChange({ id: 'a' }, { id: 'b' }), 'other');
+  assert.equal(afterSignOut({ riding: false }), 'signin', 'Sign out goes to the sign-in page');
+  assert.equal(afterSignOut({ riding: true }), 'stay', 'mid-ride the ride stays on screen');
   assert.deepEqual(accountRow(null), { state: 'out', who: '', button: 'Continue with Google', note: 'Rodillo is invite-only: new riders join with the link in their invite.' });
   assert.deepEqual(accountRow({ id: 'a', email: 'x@y.z' }), { state: 'in', who: 'x@y.z', button: 'Sign out', note: '' });
   const ended = accountRow({ id: 'a', email: 'x@y.z', expired: true });
