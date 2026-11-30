@@ -1,12 +1,13 @@
 # rodillo-api
 
-The Rodillo backend: one Cloudflare Worker (`rodillo-api`, at https://rodillo-api.zrf7ypndrs.workers.dev until the
-cutover) with D1 and R2. Built in launch session 1: sign-in with Google through Better Auth, invite-only sign-up,
+The Rodillo backend: one Cloudflare Worker (`rodillo-api`) with D1 and R2, at https://rodillo.app since launch session 7
+(rodillo-api.zrf7ypndrs.workers.dev answers 307 to it). Built in launch session 1: sign-in with Google through Better Auth, invite-only sign-up,
 the /join page. Session 2: the admin role, the /admin invite page, and the app itself served from this Worker.
 Session 3: the data API (rides, plan, workouts, notes; `API.md`). Session 4: bike photos, and the app on this
 Worker reads and writes everything through the API (`js/api-sync.js`). Session 5: the whole app behind sign-in (the
 root is the sign-in page without a session). Session 6: Delete my account, the admin's riders list with pause / resume /
-delete, the rewritten privacy page. Plan and handoff notes: the "Rodillo: public launch
+delete, the rewritten privacy page. Session 7: rodillo.app as the one address, the admin's rodillo-data import
+(`/api/import/rides`). Plan and handoff notes: the "Rodillo: public launch
 plan" doc in the claude.ai project.
 
 ## Commands (in server/)
@@ -25,10 +26,12 @@ plan" doc in the claude.ai project.
   with the secrets, then a check that / serves that stamp). Never from the dashboard.
 
 ## Layout
-- `src/index.js` routes: `/api/auth/*` Better Auth, `GET /api/invite?code=` (what /join shows before Google),
+- `src/index.js` routes: any host other than BETTER_AUTH_URL's gets a 307 to the same path there (`canonicalUrl()` in
+  src/pages.js), then `/api/auth/*` Better Auth, `GET /api/invite?code=` (what /join shows before Google),
   `/api/health`, `/api/admin/*` (src/admin.js), `GET /admin` (src/pages.js), and the app's HTML (`APP_PAGES`: `/`,
   `/index.html`, `/index`, listed in wrangler.toml's `run_worker_first` so they reach the Worker first): the app with a
-  session, `signInPage()` without one. Everything else is a static file from `.site/` (the app's JS, CSS, sounds and
+  session, `signInPage()` without one. `/join` and `/privacy` (`PUBLIC_PAGES`) reach the Worker first too, only so another
+  address is redirected; on rodillo.app they are handed to the static files. Everything else is a static file from `.site/` (the app's JS, CSS, sounds and
   workouts, /privacy, /join, the admin and sign-in scripts), served before the Worker runs.
 - `src/admin.js` roles and the invite endpoints (POST only, same origin, JSON): `/api/admin/invites` (list),
   `/invites/create` `{ email?, days? }`, `/invites/revoke` `{ code }`; the rider endpoints (session 6) `/api/admin/riders`
@@ -135,3 +138,19 @@ plan" doc in the claude.ai project.
   to resume, Delete opens a row where the rider's email is typed.
 - **privacy.html** describes the new app in plain words (what, where, who, no selling, Google and Cloudflare only, export
   and delete, the admin's pause and delete, D1's 7-day restore history). Its `#claude` section is session 9's to fill.
+
+## Decisions (session 7, Nov 30, 2026)
+- **rodillo.app is the one address** (bought at Cloudflare Registrar, zone on this account). wrangler.toml has it as a
+  custom domain and `BETTER_AUTH_URL = "https://rodillo.app"`, so Better Auth's base URL, trusted origins and every
+  same-origin check follow it. The deploy token needs Zone > Zone > Read and Zone > Workers Routes > Edit on rodillo.app.
+- **workers.dev stays on only to redirect**: a 307 (temporary, method kept, `no-store`), so a rollback isn't stuck in
+  browser caches. Static files (JS, CSS) are still served there before the Worker runs: harmless, they hold no rider data
+  and set no cookie. The pages people open (`/`, `/join`, `/privacy`, `/admin`) and every `/api` call redirect.
+- **Google**: rodillo.app is an authorized domain; the client has `https://rodillo.app/api/auth/callback/google` as a
+  redirect URI (the workers.dev one stays until session 10); the consent screen's home page is https://rodillo.app/ and
+  its privacy link https://rodillo.app/privacy.
+- **The import's fingerprints live on the ride's row** (`import_print`, 0007), not in a new table: they go with the rider
+  and need nothing in `deleteSql()`. A fingerprint of the file text (not of the summary) catches any change, streams too.
+- The deploy's checks run on rodillo.app (health waits up to 5 minutes for a new certificate) and check that workers.dev
+  answers 307 to rodillo.app. Tests run on `https://rodillo.app` (test/harness.mjs `BASE`; `WORKERS_DEV` for the old one).
+

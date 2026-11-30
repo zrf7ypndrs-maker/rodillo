@@ -1,4 +1,4 @@
-# rodillo-api: the data API (launch sessions 3 and 4)
+# rodillo-api: the data API (launch sessions 3, 4 and 7)
 
 Part 1 is what the app read and wrote in rodillo-data before the switch, taken from the code on `launch` (c28bf1f);
 the github.io app on `main` still works this way until the cutover. Part 2 is the API that replaces it, one endpoint
@@ -62,7 +62,7 @@ Ids saved in plans, settings and workouts (`mine-*`, coach workout ids, drivetra
 
 ## Part 2: the API
 
-Same origin as the app (`https://rodillo-api.zrf7ypndrs.workers.dev` until the cutover), so `fetch('/api/...')`
+Same origin as the app (`https://rodillo.app` since launch session 7; the workers.dev address answers 307 to it), so `fetch('/api/...')`
 sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-store` on every answer.
 
 ### Rules every endpoint follows
@@ -101,9 +101,25 @@ sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-
 | `GET` / `POST /api/notes` | same, `doc` is a string | the coach's notes as plain text (today's coach/PROGRAM.md) |
 | `GET /api/garage/<model>` | | a bike photo, `image/webp` bytes, `cache-control: private, no-store`; 404 when this rider has none |
 | `POST /api/garage/<model>` | `{ image }`: the WebP file, base64 (at most `limits.photoBytes` bytes) | `{ ok: true, bytes }` |
+| `GET /api/import/rides` | | admin only (session 7): `{ prints: { <ride id>: fingerprint \| null } }`, every ride of this account; 403 `admin_only` for a rider |
+| `POST /api/import/rides` | `{ rides: RideDoc[], prints: string[] }` (one SHA-256 hex per ride) | admin only: a save like `/api/rides/save` that keeps each ride's fingerprint; the index |
 | `POST /api/account/delete` | `{ confirm: 'DELETE' }` | `{ ok: true, objects }`: everything of this rider's is gone (session 6, `deleteRider()`); 400 `confirm` without the word, 403 `admin_account` for the admin |
 
 `limits` (also in the 413 answers): `{ rideBytes, batchBytes, batchRides, deleteIds, docBytes, notesBytes, photoBytes }`.
+
+### The admin's rodillo-data import (session 7)
+- Agustín's repo comes over from the app (Settings > Account > Import rodillo-data, admin only; js/dataimport.js): the
+  browser reads GitHub's zip and writes through `ApiSync` like any client. Only the rides need something of their own:
+  `POST /api/import/rides` saves exactly like `/api/rides/save` (same checks, server summaries, limits, idempotent by id)
+  and also stores each ride's import fingerprint (`rides.import_print`, migration 0007: SHA-256 of the ride file's text as
+  sent). `GET /api/import/rides` lists every ride id with its fingerprint, so a second run sends only rides whose file
+  changed. A save from the app (`/api/rides/save`) writes NULL there, so the next import sends that ride again.
+- Both refuse a rider with 403 `admin_only` (the role read from D1 on the request, as for /api/admin), signed out 401,
+  and writes follow the usual same-origin JSON rules. A body's `prints` must be one 64-character lowercase hex per ride,
+  else 400 `bad_request` and nothing is saved. D1: the read is one query after the role; the save is the save's.
+- Everything else the import writes goes through the endpoints above with the admin's own session: the plan, workouts,
+  mine and notes docs (read-modify-write with the version), bike photos, and `/api/rides/delete` for rides on the
+  account that aren't in the zip (only after the admin confirms). No new table or R2 prefix: `deleteRider()` is unchanged.
 
 ### Bike photos (session 4)
 - R2 `<user id>/garage/<model>.webp`, one per bike model (`<model>` is a `BIKE_MODELS` id from js/engine/garage.js,
@@ -173,6 +189,8 @@ alone (376 KB) 3.9 ms. The rest of a save is waiting on R2 and D1, which isn't C
 | `pushRide(ride)` | `POST /api/rides/save` `{ rides: [ride] }` | returns the index (`.rides`), as today |
 | `pushRides(docs, msg, onProgress)` | `POST /api/rides/save` per batch (above) | returns the last index |
 | `deleteRide(id)` | `POST /api/rides/delete` `{ ids: [id] }` | returns the index |
+| (new, session 7) `deleteRides(ids)` | `POST /api/rides/delete` `{ ids }` | up to `limits.deleteIds`; the import's mirror |
+| (new, session 7) `importPrints()`, `importRides(texts, prints, onProgress)` | `GET` / `POST /api/import/rides` | admin only; packed like `pushRides` with the fingerprints counted in each save's size |
 | `fetchIndex()` | `GET /api/rides` | `.rides` |
 | `api('')` (starterPlan's "repo reachable?") | not needed | the plan slot always exists; `putJson` with version 0 creates it |
 | `api('/contents/garage/<model>.webp')` | `GET /api/garage/<model>` | `photo(model)`: a data URL, or null on 404; `putPhoto(model, bytes)` for the import |
