@@ -101,6 +101,7 @@ sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-
 | `GET` / `POST /api/notes` | same, `doc` is a string | the coach's notes as plain text (today's coach/PROGRAM.md) |
 | `GET /api/garage/<model>` | | a bike photo, `image/webp` bytes, `cache-control: private, no-store`; 404 when this rider has none |
 | `POST /api/garage/<model>` | `{ image }`: the WebP file, base64 (at most `limits.photoBytes` bytes) | `{ ok: true, bytes }` |
+| `POST /api/account/delete` | `{ confirm: 'DELETE' }` | `{ ok: true, objects }`: everything of this rider's is gone (session 6, `deleteRider()`); 400 `confirm` without the word, 403 `admin_account` for the admin |
 
 `limits` (also in the 413 answers): `{ rideBytes, batchBytes, batchRides, deleteIds, docBytes, notesBytes, photoBytes }`.
 
@@ -129,7 +130,7 @@ sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-
   `summary.start` a date, `summary.ftp` 30 to 1000 W when there is power, `streams.power` 1 Hz watts 0 to 5000, at
   most 24 h. A bad ride refuses the whole batch with 400 `{ error: 'bad_ride', at, why }` and nothing is saved.
 - **Deleting** removes the D1 rows first (one statement), then the R2 files. If R2 fails after D1, the file is
-  unreachable (reads check D1) and goes with the account (session 6).
+  unreachable (reads check D1) and goes with the account (session 6: `deleteRider()` deletes everything under the user id).
 
 ### Batches (client rule for session 4)
 CPU per request is the free plan's 10 ms. Parse, check, summary and re-serialize cost about 12 ms per MB of ride
@@ -175,6 +176,8 @@ alone (376 KB) 3.9 ms. The rest of a save is waiting on R2 and D1, which isn't C
 | `fetchIndex()` | `GET /api/rides` | `.rides` |
 | `api('')` (starterPlan's "repo reachable?") | not needed | the plan slot always exists; `putJson` with version 0 creates it |
 | `api('/contents/garage/<model>.webp')` | `GET /api/garage/<model>` | `photo(model)`: a data URL, or null on 404; `putPhoto(model, bytes)` for the import |
+| (new, session 6) `updateText(path, fn, msg)` | the notes doc's GET then POST, 3 tries on 409 | `fn(text)` returns the new text; the starter blocks' coach notes |
+| (new, session 6) `deleteAccount()` | `POST /api/account/delete` | Delete my account |
 | commit messages (`msg`) | ignored | no history in D1; the coach logs plan changes in the notes, as today in PROGRAM.md |
 
 Path to endpoint: `coach/plan.json` plan, `coach/workouts.json` workouts, `workouts/mine.json` mine,

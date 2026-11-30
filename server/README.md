@@ -5,7 +5,8 @@ cutover) with D1 and R2. Built in launch session 1: sign-in with Google through 
 the /join page. Session 2: the admin role, the /admin invite page, and the app itself served from this Worker.
 Session 3: the data API (rides, plan, workouts, notes; `API.md`). Session 4: bike photos, and the app on this
 Worker reads and writes everything through the API (`js/api-sync.js`). Session 5: the whole app behind sign-in (the
-root is the sign-in page without a session). Plan and handoff notes: the "Rodillo: public launch
+root is the sign-in page without a session). Session 6: Delete my account, the admin's riders list with pause / resume /
+delete, the rewritten privacy page. Plan and handoff notes: the "Rodillo: public launch
 plan" doc in the claude.ai project.
 
 ## Commands (in server/)
@@ -30,7 +31,9 @@ plan" doc in the claude.ai project.
   session, `signInPage()` without one. Everything else is a static file from `.site/` (the app's JS, CSS, sounds and
   workouts, /privacy, /join, the admin and sign-in scripts), served before the Worker runs.
 - `src/admin.js` roles and the invite endpoints (POST only, same origin, JSON): `/api/admin/invites` (list),
-  `/invites/create` `{ email?, days? }`, `/invites/revoke` `{ code }`. `src/pages.js` the /admin and "not allowed"
+  `/invites/create` `{ email?, days? }`, `/invites/revoke` `{ code }`; the rider endpoints (session 6) `/api/admin/riders`
+  (list), `/riders/pause` `{ id }`, `/riders/resume` `{ id }`, `/riders/delete` `{ id, email }`.
+- `src/riders.js` (session 6) `deleteRider()` (the one delete routine), pause / resume, the riders list, `activeSession()`. `src/pages.js` the /admin and "not allowed"
   pages. Browser side: `public/admin.js`, words in `public/admin-view.js` (pure, tested), `public/admin.css`.
 - `src/data.js` the data API (`/api/me`, `/api/rides*`, `/api/plan`, `/api/workouts`, `/api/mine`, `/api/notes`,
   `/api/garage/<model>`):
@@ -112,3 +115,23 @@ plan" doc in the claude.ai project.
 - **whoop.html is not on this address** (GitHub-only page, WHOOP paused); `privacy.html` stays public (Google's consent
   screen links to it). Its text is still the github.io one: session 6 rewrites it.
 
+
+## Decisions (session 6, Nov 30, 2026)
+- **One delete routine** (`deleteRider()`, src/riders.js) for Delete my account (`POST /api/account/delete` `{ confirm: 'DELETE' }`)
+  and the admin's Delete (`{ id, email }`, the rider's email typed). R2 first: every object under `<user id>/`, listed and
+  deleted 1,000 at a time (`ownKeys()` checks each key is under that exact prefix); then one D1 batch (`deleteSql()`):
+  invites' `used_by` cleared (the used invite stays as a record), rides, docs, sessions, accounts, the user. If R2 fails,
+  D1 is untouched and the delete can run again; the batch is all or nothing. Afterwards the Google account is unknown, so
+  signing in again needs a new invite. 9 D1 queries, measured in test/worker.mjs.
+- **The admin's account can't be deleted or paused from the app** (403 `admin_account` for self-delete; 409 `self` /
+  `admin_account` on the rider endpoints, any admin). It would leave Rodillo without an admin.
+- **Pause** = `"user"."pausedAt"` (Unix ms), a Better Auth additional field with `input: false`: it comes back with the
+  session's user, so `activeSession()` in `sessionOf()` refuses a paused rider on every request at no extra query.
+  Pausing also deletes their sessions; the session create hook (src/auth.js) refuses a new one with `account_paused`,
+  which Google's return carries to the root, where the Worker serves `pausedPage()` (a plain page, the contact, no
+  button). Resume clears the flag; nothing of theirs changed meanwhile. Migration 0006.
+- **The riders list** is one query (`RIDERS_SQL`): name, email, role, joined, last active (newest of a session refresh, a
+  ride saved, a doc written), ride count, paused. /admin shows it above the invites, phone first: two taps to pause, one
+  to resume, Delete opens a row where the rider's email is typed.
+- **privacy.html** describes the new app in plain words (what, where, who, no selling, Google and Cloudflare only, export
+  and delete, the admin's pause and delete, D1's 7-day restore history). Its `#claude` section is session 9's to fill.
