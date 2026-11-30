@@ -1046,11 +1046,12 @@ test('data API: every endpoint stays well under 50 D1 queries per request, sessi
     ['POST /plan stale', '/plan', { version: 7, doc: { days: {} } }], ['GET /plan', '/plan'],
     ['POST /rides/delete (10 ids)', '/rides/delete', { ids: ten.map((r) => r.summary.id) }],
     ['POST /garage/<model>', '/garage/test-bike', { image: b64(webp(1024)) }], ['GET /garage/<model>', '/garage/test-bike'],
+    ['GET /import/rides (rider: refused)', '/import/rides'],
   ];
   const seen = [];
   for (const [name, path, body] of steps) {
     const r = await call(path, body);
-    assert.ok(r.status === 200 || (name.includes('stale') && r.status === 409), `${name}: ${r.status}`);
+    assert.ok(r.status === 200 || (name.includes('stale') && r.status === 409) || (name.includes('refused') && r.status === 403), `${name}: ${r.status}`);
     seen.push(`${name} ${r.queries}`);
     assert.ok(r.queries <= 13, `${name}: ${r.queries} queries`);
   }
@@ -1296,3 +1297,68 @@ test('account delete and the riders list stay well under 50 D1 queries', async (
   assert.ok(lq <= 5, `riders list: ${lq} queries`);
   t.diagnostic(`D1 queries: delete my account ${del}, riders list ${lq}`);
 });
+
+// ------------------------------------------------------------------ the admin's rodillo-data import (session 7)
+
+const sha = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+test('import: the admin saves rides with fingerprints, reads them back; a save from the app clears its fingerprint', async () => {
+  const a = await account('admin');
+  const rides = [makeRide({ start: '2026-11-10T06:00:00Z', minutes: 10 }), makeRide({ start: '2026-11-11T06:00:00Z', minutes: 10, seed: 3 })];
+  const texts = rides.map((r) => JSON.stringify(r));
+  const prints = await Promise.all(texts.map(sha));
+  const ids = rides.map((r) => r.summary.id);
+  assert.deepEqual(await api('/import/rides', { jar: a.jar }).then((r) => [r.status, r.body]), [200, { prints: {} }]);
+  const saved = await api('/import/rides', { jar: a.jar, body: `{"rides":[${texts.join(',')}],"prints":${JSON.stringify(prints)}}` });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.rides.map((r) => r.id), ids, 'answers the index, like a save');
+  assert.deepEqual((await api('/import/rides', { jar: a.jar })).body, { prints: { [ids[0]]: prints[0], [ids[1]]: prints[1] } });
+  assert.equal((await api(`/rides/${ids[0]}`, { jar: a.jar })).body.summary.id, ids[0], 'stored like any ride');
+  // the app saves one of them again: no longer the import's copy, so the next import sends it again
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides: [rides[0]] } })).status, 200);
+  assert.deepEqual((await api('/import/rides', { jar: a.jar })).body, { prints: { [ids[0]]: null, [ids[1]]: prints[1] } });
+  // deleted rides leave the list
+  await api('/rides/delete', { jar: a.jar, body: { ids: [ids[1]] } });
+  assert.deepEqual((await api('/import/rides', { jar: a.jar })).body, { prints: { [ids[0]]: null } });
+  // bad prints refuse the whole save
+  for (const bad of [[], ['x'], ['A'.repeat(64)], [prints[0], prints[1]]]) {
+    const r = await api('/import/rides', { jar: a.jar, body: { rides: [rides[1]], prints: bad } });
+    assert.deepEqual([r.status, r.body.error], [400, 'bad_request'], JSON.stringify(bad));
+  }
+  assert.equal((await rideRows(a.id)).length, 1, 'nothing saved by the refused ones');
+});
+
+test('import: a rider gets 403 admin_only (read and write), signed out 401, cross-origin 403; nothing is written', async () => {
+  const rider = await account('rider');
+  const ride = makeRide({ minutes: 10 });
+  const body = { rides: [ride], prints: [await sha(JSON.stringify(ride))] };
+  assert.deepEqual(await api('/import/rides', { jar: rider.jar }).then((r) => [r.status, r.body]), [403, { error: 'admin_only' }]);
+  assert.deepEqual(await api('/import/rides', { jar: rider.jar, body }).then((r) => [r.status, r.body]), [403, { error: 'admin_only' }]);
+  assert.deepEqual(await api('/import/rides').then((r) => [r.status, r.body]), [401, { error: 'signed_out' }]);
+  assert.deepEqual(await api('/import/rides', { body }).then((r) => [r.status, r.body]), [401, { error: 'signed_out' }]);
+  const boss = await account('admin');
+  assert.deepEqual(await api('/import/rides', { jar: boss.jar, body, origin: 'https://evil.example' }).then((r) => [r.status, r.body]), [403, { error: 'cross_origin' }]);
+  assert.deepEqual(await api('/import/rides', { jar: boss.jar, body, headers: { 'content-type': 'text/plain' } }).then((r) => [r.status, r.body]), [415, { error: 'json_only' }]);
+  assert.deepEqual(await rideRows(rider.id), []);
+  assert.deepEqual(await rideRows(boss.id), []);
+  // the role is read from D1 on every request: made a rider in the console, the admin is refused at once
+  await w.db.prepare('UPDATE "user" SET role = \'rider\' WHERE id = ?1').bind(boss.id).run();
+  assert.equal((await api('/import/rides', { jar: boss.jar })).status, 403);
+});
+
+test('app client: importRides / importPrints / deleteRides against the Worker, packed within the limits', async () => {
+  const a = await account('admin');
+  const s = appClient(a.jar);
+  const docs = [0, 1, 2, 3].map((i) => makeRide({ start: `2026-10-0${i + 1}T06:00:00Z`, minutes: 60, seed: i + 1 }));
+  const texts = docs.map((d) => JSON.stringify(d)), prints = await Promise.all(texts.map(sha));
+  const seen = [];
+  const counted = appClient(a.jar, async (url, init) => { if (init?.body) seen.push(JSON.parse(String(init.body)).rides.length); });
+  const index = await counted.importRides(texts, prints);
+  assert.equal(index.rides.length, 4);
+  assert.ok(seen.length >= 2 && seen.every((x) => x <= LIMITS.batchRides), `saves: ${seen}`);
+  assert.deepEqual(await s.importPrints(), Object.fromEntries(docs.map((d, i) => [d.summary.id, prints[i]])));
+  await s.deleteRides(docs.slice(0, 3).map((d) => d.summary.id));
+  assert.deepEqual(Object.keys(await s.importPrints()), [docs[3].summary.id]);
+  await assert.rejects(appClient((await account('rider')).jar).importPrints(), (e) => e.status === 403 && e.body.error === 'admin_only');
+});
+

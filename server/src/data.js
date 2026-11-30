@@ -11,6 +11,8 @@
 //   POST /api/<doc>         { version, doc }  -> { version } | 409 { error: 'stale', version, doc }
 //   GET  /api/garage/<model>             a bike photo (WebP, R2 <user id>/garage/<model>.webp), 404 when there is none
 //   POST /api/garage/<model> { image }   base64 WebP, at most LIMITS.photoBytes -> { ok, bytes }
+//   GET  /api/import/rides               admin only: { prints: { <ride id>: fingerprint | null } } (launch session 7)
+//   POST /api/import/rides  { rides, prints }  admin only: a save that keeps each ride's import fingerprint -> index
 //
 // Every D1 query carries user_id = the session's user, every R2 key starts with it. Writes are same-origin JSON
 // POSTs (refuseRequest), refused before the session is looked at. Bodies are read with a byte limit before parsing.
@@ -29,7 +31,7 @@ import { deleteRider } from './riders.js';
 const DOC_PATHS = { '/api/plan': 'plan', '/api/workouts': 'workouts', '/api/mine': 'mine', '/api/notes': 'notes' };
 
 /** Paths this module answers (src/index.js sends them here). */
-export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes|account\/delete)$/;
+export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes|account\/delete|import\/rides)$/;
 
 /** A bike model id (js/engine/garage.js BIKE_MODELS keys, e.g. canyon-lux-trail-cf-7): the R2 key's last part. */
 export const MODEL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -47,6 +49,7 @@ export function routeOf(method, path) {
   else if (path === '/api/rides') r = { op: 'index', kind: 'read' };
   else if (path === '/api/rides/save') r = { op: 'save', kind: 'write' };
   else if (path === '/api/rides/delete') r = { op: 'delete', kind: 'write' };
+  else if (path === '/api/import/rides') r = method === 'POST' ? { op: 'importRides', kind: 'write' } : { op: 'importPrints', kind: 'read' };
   else if (path.startsWith('/api/rides/')) {
     let id = '';
     try { id = decodeURIComponent(path.slice('/api/rides/'.length)); } catch { /* a broken %-escape: no such ride */ }
@@ -137,10 +140,12 @@ export async function readBody(req, max) {
 }
 
 const INDEX_SQL = 'SELECT summary FROM rides WHERE user_id = ?1 ORDER BY id';
-const UPSERT_SQL = `INSERT INTO rides (user_id, id, started_at, duration_s, tss, r2_key, bytes, summary, saved_at)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+// import_print: the admin's import fingerprint (0007); a save from the app writes NULL, so the next import sends it again
+const UPSERT_SQL = `INSERT INTO rides (user_id, id, started_at, duration_s, tss, r2_key, bytes, summary, saved_at, import_print)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
   ON CONFLICT (user_id, id) DO UPDATE SET started_at = excluded.started_at, duration_s = excluded.duration_s,
-    tss = excluded.tss, r2_key = excluded.r2_key, bytes = excluded.bytes, summary = excluded.summary, saved_at = excluded.saved_at`;
+    tss = excluded.tss, r2_key = excluded.r2_key, bytes = excluded.bytes, summary = excluded.summary, saved_at = excluded.saved_at,
+    import_print = excluded.import_print`;
 
 /** @param {Env} env @param {string} uid */
 async function index(env, uid) {
@@ -156,11 +161,15 @@ async function oneRide(env, uid, id) {
   return new Response(obj.body, { headers: HEADERS });
 }
 
-/** @param {Request} req @param {Env} env @param {string} uid @param {number} now */
-async function saveRides(req, env, uid, now) {
-  const text = await readBody(req, LIMITS.rideBytes + 4096);
+/**
+ * A save (POST /api/rides/save), or the admin's import save (POST /api/import/rides, `prints` true: the body carries one
+ * fingerprint per ride, kept on its row; a save from the app writes none).
+ * @param {Request} req @param {Env} env @param {string} uid @param {number} now @param {boolean} [prints]
+ */
+async function saveRides(req, env, uid, now, prints = false) {
+  const text = await readBody(req, LIMITS.rideBytes + 4096 + (prints ? 80 * LIMITS.batchRides : 0));
   if (text == null) return tooLarge(`a save is at most ${LIMITS.rideBytes} bytes`);
-  const prep = prepareRides(text);
+  const prep = prepareRides(text, LIMITS, { prints });
   if (!('rides' in prep)) return prep.status === 413 ? tooLarge(prep.why) : json({ error: prep.error, at: prep.at, why: prep.why }, prep.status);
   const enc = new TextEncoder();
   /** @type {(PreparedRide & { bytes: Uint8Array })[]} */
@@ -169,7 +178,7 @@ async function saveRides(req, env, uid, now) {
   await Promise.all(rides.map((r) => env.RIDES.put(rideKey(uid, r.id), r.bytes, { httpMetadata: { contentType: 'application/json' } })));
   const up = env.DB.prepare(UPSERT_SQL);
   const res = await env.DB.batch([
-    ...rides.map((r) => up.bind(uid, r.id, r.startedAt, r.durationS, r.tss, rideKey(uid, r.id), r.bytes.byteLength, r.summary, now)),
+    ...rides.map((r) => up.bind(uid, r.id, r.startedAt, r.durationS, r.tss, rideKey(uid, r.id), r.bytes.byteLength, r.summary, now, r.print)),
     env.DB.prepare(INDEX_SQL).bind(uid),
   ]);
   return raw(indexJson(/** @type {any} */ (res.at(-1).results)));
@@ -261,6 +270,22 @@ async function deleteAccount(req, env, uid) {
   return json({ ok: true, objects });
 }
 
+/** The role is read from D1 on every admin request (CLAUDE.md): a change in the console counts at once. */
+const isAdmin = async (env, uid) => (await env.DB.prepare('SELECT role FROM "user" WHERE id = ?1').bind(uid).first())?.role === 'admin';
+
+/**
+ * The import's fingerprints of this rider's rides (GET /api/import/rides): every ride id, with the fingerprint the
+ * import last saved it with, or null when the app saved it (or the import never did). One query.
+ * @param {Env} env @param {string} uid
+ */
+async function importPrints(env, uid) {
+  const r = await env.DB.prepare('SELECT id, import_print FROM rides WHERE user_id = ?1 ORDER BY id').bind(uid).all();
+  /** @type {Record<string, string | null>} */
+  const prints = {};
+  for (const row of /** @type {{ id: string, import_print: string | null }[]} */ (r.results)) prints[row.id] = row.import_print ?? null;
+  return json({ prints });
+}
+
 /**
  * Handles the data paths (DATA_PATH). The caller has already made sure the secrets exist.
  * @param {Request} req @param {Env} env
@@ -282,6 +307,8 @@ export async function dataApi(req, env, { getSession, now = Date.now }) {
   const s = await getSession(req.headers).catch(() => null);
   const uid = s?.user?.id;
   if (!uid) return early('signed_out', 401);
+  // the rodillo-data import is the admin's own tool (launch session 7): a rider is refused, nothing is read or written
+  if ((route.op === 'importPrints' || route.op === 'importRides') && !(await isAdmin(env, uid))) return early('admin_only', 403);
   switch (route.op) {
     case 'me': {
       const r = await env.DB.prepare('SELECT role FROM "user" WHERE id = ?1').bind(uid).first();
@@ -296,6 +323,8 @@ export async function dataApi(req, env, { getSession, now = Date.now }) {
     case 'photo': return photo(env, uid, route.model);
     case 'putPhoto': return putPhoto(req, env, uid, route.model);
     case 'deleteAccount': return deleteAccount(req, env, uid);
+    case 'importPrints': return importPrints(env, uid);
+    case 'importRides': return saveRides(req, env, uid, now(), true);
     default: return putDoc(req, env, uid, route.name, now());
   }
 }

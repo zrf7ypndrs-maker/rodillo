@@ -198,6 +198,45 @@ export function renderAccount(msg = '') {
   const admin = account()?.role === 'admin';
   $('#acct-delete')?.classList.toggle('hidden', admin);
   $('#acct-admin-note')?.classList.toggle('hidden', !admin);
+  $('#acct-import')?.classList.toggle('hidden', !admin || r.state !== 'in'); // the server refuses anyone else too
+}
+
+// ------------------------------------------------------------------ rodillo-data import (admin only, launch session 7)
+// The repo's zip from GitHub, read in this browser and mirrored into the account through the API client (js/dataimport.js).
+const linesHtml = (lines) => lines.map((l) => `<p>${esc(l)}</p>`).join('');
+
+/** The two questions before the import writes: go ahead, then (only when there is any) remove what isn't in the zip. */
+async function importQuestions(p, planLines) {
+  if (!(await ask('', { title: 'Import rodillo-data?', ok: 'Import', body: linesHtml(planLines(p)), wide: true }))) return { go: false, remove: false };
+  const n = p.remove.length + p.mine.removed.length;
+  if (!n) return { go: true, remove: false };
+  const what = [p.remove.length && `Rides: ${p.remove.join(', ')}.`, p.mine.removed.length && `Mine workouts: ${p.mine.removed.join(', ')}.`].filter(Boolean);
+  const remove = await ask('', { title: `Remove ${n} thing${n > 1 ? 's' : ''} that ${n > 1 ? "aren't" : "isn't"} in the zip?`, ok: 'Remove', cancel: 'Keep them', danger: true, wide: true,
+    body: linesHtml([...what, 'Removing makes the account an exact copy of the zip. Keeping them leaves them on the account.']) });
+  return { go: true, remove };
+}
+
+/** @param {File} file */
+async function importData(file) {
+  const gh = syncClient(), st = $('#dimp-status'), btn = $('#dimp-btn');
+  if (!gh) { tell(`${syncHint()} above first.`, 'Not signed in'); return; }
+  btn.classList.add('busy');
+  try {
+    const { openDataZip, dataFromFiles, runImport, planLines, reportLines } = await import('./dataimport.js');
+    st.textContent = 'Opening...';
+    const data = dataFromFiles(await openDataZip(file));
+    const report = await runImport(gh, data, {
+      library: app.baseLibrary || [], onProgress: (t) => { st.textContent = t; }, confirm: (p) => importQuestions(p, planLines),
+    });
+    st.textContent = report.cancelled ? '' : report.nothing ? 'Nothing to change.' : 'Imported.';
+    if (report.cancelled) return;
+    await ask('', { title: report.nothing ? 'Nothing to change' : 'Import done', cancel: null, wide: true, body: linesHtml(reportLines(report)) });
+    if (!report.nothing) location.reload(); // every screen starts again from the account's new data
+  } catch (err) {
+    logMsg('sync', `rodillo-data import failed: ${err.message}`);
+    st.textContent = '';
+    tell(err.status === 403 ? 'Only the admin can import rodillo-data.' : err.status === 401 ? 'Your session ended. Sign in again, then import.' : err.message, 'Import failed');
+  } finally { btn.classList.remove('busy'); }
 }
 
 // ------------------------------------------------------------------ Export my data (Settings > Account, launch session 6)
@@ -235,6 +274,11 @@ export function initSettings(deps) {
   ({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData, deleteAccount } = deps);
   $('#btn-export').onclick = () => exportData();
   $('#btn-delete-account').onclick = () => deleteAccount();
+  $('#dimp-file').onchange = (/** @type {FieldEvent} */ e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) importData(f);
+  };
   document.addEventListener('click', (/** @type {ElementEvent} */ e) => {
     const a = /** @type {HTMLElement} */ (e.target.closest('[data-open-settings]'));
     if (!a) return;

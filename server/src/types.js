@@ -26,11 +26,12 @@
  * @property {number | null} tss
  * @property {string} file       the ride file as stored in R2 (JSON, with the server's summary)
  * @property {string} summary    the index entry (JSON)
+ * @property {string | null} print the import's fingerprint of the ride file (POST /api/import/rides), else null
  */
 
 /**
  * @typedef {object} Route What a request asks for (routeOf()).
- * @property {'me' | 'index' | 'ride' | 'save' | 'delete' | 'getDoc' | 'putDoc' | 'photo' | 'putPhoto' | 'deleteAccount'} op
+ * @property {'me' | 'index' | 'ride' | 'save' | 'delete' | 'getDoc' | 'putDoc' | 'photo' | 'putPhoto' | 'deleteAccount' | 'importPrints' | 'importRides'} op
  * @property {'read' | 'write'} kind
  * @property {string} [id]      ride id (op 'ride')
  * @property {DocName} [name]   doc (ops 'getDoc', 'putDoc')

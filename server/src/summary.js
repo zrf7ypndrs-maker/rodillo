@@ -87,20 +87,30 @@ export function checkRide(doc) {
   return powerProblem(power);
 }
 
+/** An import fingerprint (launch session 7): SHA-256 hex of the ride file's text, as the admin's import sends it. */
+export const PRINT = /^[0-9a-f]{64}$/;
+
 /**
  * Checks and summarizes a save's body. All or nothing: one bad ride refuses the batch. A ride id sent twice is
  * saved once (the last copy, as a second save would). Sizes count JSON characters.
+ * With `prints` (the admin's import, POST /api/import/rides) the body also carries `prints`, one fingerprint per ride
+ * in the same order, and each prepared ride keeps its own; without it every ride's print is null.
  * @param {string} text the request body
  * @param {Limits} [limits]
+ * @param {{ prints?: boolean }} [o]
  * @returns {{ rides: PreparedRide[] } | { status: number, error: string, at?: number, why?: string }}
  */
-export function prepareRides(text, limits = LIMITS) {
+export function prepareRides(text, limits = LIMITS, { prints = false } = {}) {
   let body;
   try { body = JSON.parse(text); } catch { return { status: 400, error: 'bad_request', why: 'not JSON' }; }
   const list = body?.rides;
   if (!Array.isArray(list) || !list.length) return { status: 400, error: 'bad_request', why: 'rides: a list of ride files' };
   if (list.length > limits.batchRides) return { status: 413, error: 'too_large', why: `at most ${limits.batchRides} rides per save` };
   if (list.length > 1 && text.length > limits.batchBytes) return { status: 413, error: 'too_large', why: `more than one ride: at most ${limits.batchBytes} characters per save` };
+  const pr = prints ? body.prints : null;
+  if (prints && !(Array.isArray(pr) && pr.length === list.length && pr.every((p) => typeof p === 'string' && PRINT.test(p)))) {
+    return { status: 400, error: 'bad_request', why: 'prints: one SHA-256 hex per ride' };
+  }
   /** @type {Map<string, PreparedRide>} */
   const out = new Map();
   for (let i = 0; i < list.length; i++) {
@@ -118,6 +128,7 @@ export function prepareRides(text, limits = LIMITS) {
       tss: finite(summary.tss) ? summary.tss : null,
       file,
       summary: JSON.stringify(summary),
+      print: pr ? pr[i] : null,
     });
   }
   return { rides: [...out.values()] };

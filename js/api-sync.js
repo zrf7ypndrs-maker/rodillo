@@ -12,6 +12,8 @@ export const PLAN_PATH = 'coach/plan.json';
 export const WORKOUTS_PATH = 'coach/workouts.json';
 export const NOTES_PATH = 'coach/PROGRAM.md';
 
+/** What one fingerprint adds to an import save's body: 64 hex digits, two quotes and a comma. */
+export const PRINT_CHARS = 67;
 /** Read-modify-write tries before giving up (a stale version means another device or the coach wrote in between). */
 export const TRIES = 3;
 /** Packing again after a 413 (the server's limits changed since /api/me): at most this many times per import. */
@@ -217,17 +219,29 @@ export class ApiSync {
    * @param {RideDoc[]} docs @param {string} [_message] @param {(done: number, total: number) => void} [onProgress]
    * @returns {Promise<RideIndex>}
    */
-  async pushRides(docs, _message, onProgress = () => {}) {
-    const texts = docs.map((d) => JSON.stringify(d));
+  pushRides(docs, _message, onProgress = () => {}) {
+    return this.saveAll('/api/rides/save', docs.map((d) => JSON.stringify(d)), null, onProgress);
+  }
+
+  /**
+   * The packing loop behind pushRides() and importRides(): ride texts in saves within the limits; with `prints` (the
+   * import's fingerprints, same order) each save also carries `prints` for its rides, and counts them in its size.
+   * @param {string} url @param {string[]} texts @param {string[] | null} prints
+   * @param {(done: number, total: number) => void} onProgress
+   * @returns {Promise<RideIndex>}
+   */
+  async saveAll(url, texts, prints, onProgress) {
+    const extra = prints ? PRINT_CHARS : 0;
     let limits = await this.readLimits(), from = 0, repacks = 0, index = null;
     while (from < texts.length) {
-      const rest = texts.slice(from);
-      const big = rest.map((t) => tooBig(t.length, limits)).find(Boolean);
+      const base = from, rest = texts.slice(base);
+      const big = rest.map((t) => tooBig(t.length + extra, limits)).find(Boolean);
       if (big) throw Object.assign(new Error(big), { status: 413 });
-      const batches = packBatches(rest.map((t) => t.length), limits);
+      const batches = packBatches(rest.map((t) => t.length + extra), { ...limits, batchBytes: limits.batchBytes - (prints ? 12 : 0) });
       try {
         for (const b of batches) {
-          index = await this.call('/api/rides/save', `{"rides":[${b.map((i) => rest[i]).join(',')}]}`);
+          const pr = prints ? `,"prints":${JSON.stringify(b.map((i) => prints[base + i]))}` : '';
+          index = await this.call(url, `{"rides":[${b.map((i) => rest[i]).join(',')}]${pr}}`);
           from += b.length;
           onProgress(from, texts.length);
         }
@@ -241,11 +255,28 @@ export class ApiSync {
     return index || /** @type {RideIndex} */ (await this.call('/api/rides'));
   }
 
+  /**
+   * The admin's rodillo-data import (launch session 7): the fingerprint the import last saved each ride with, by ride
+   * id (null = the app saved it, or the import never did). Riders get 403 admin_only.
+   * @returns {Promise<Record<string, string | null>>}
+   */
+  async importPrints() { return (await this.call('/api/import/rides'))?.prints || {}; }
+
+  /**
+   * Saves ride files the way pushRides() does, keeping each one's import fingerprint (`texts[i]` is sent as is, so the
+   * fingerprint is of exactly what was saved). Admin only. Returns the index after the last save.
+   * @param {string[]} texts ride files as JSON text @param {string[]} prints @param {(done: number, total: number) => void} [onProgress]
+   */
+  importRides(texts, prints, onProgress = () => {}) { return this.saveAll('/api/import/rides', texts, prints, onProgress); }
+
   /** One recorded ride: one save, returns the index. @param {RideDoc} ride */
   pushRide(ride) { return this.pushRides([ride]); }
 
   /** @param {string} id @returns {Promise<RideIndex>} */
   deleteRide(id) { return this.call('/api/rides/delete', { ids: [id] }); }
+
+  /** Several rides in one request (at most `limits.deleteIds`): the import's mirror. @param {string[]} ids @returns {Promise<RideIndex>} */
+  deleteRides(ids) { return this.call('/api/rides/delete', { ids }); }
 
   /** @returns {Promise<RideSummary[]>} */
   async fetchIndex() { return (await this.call('/api/rides'))?.rides || []; }

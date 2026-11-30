@@ -17,6 +17,7 @@ import { DEFAULT_SETTINGS } from '../js/engine/session.js';
 import { USER, LIMITS, fakeApi } from './fake-api.mjs';
 import { stepKind } from '../js/countdown.js';
 import { dkey, mondayOf } from '../js/dates.js';
+import { zip } from '../js/zip.js';
 
 const root = path.resolve(new URL('..', import.meta.url).pathname);
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.webp': 'image/webp' };
@@ -2607,11 +2608,91 @@ async function signInPageRun(viewport, label) {
   await ctx.close();
 }
 
+// The admin's rodillo-data import (launch session 7): Settings > Account shows it only to the admin; a GitHub zip goes
+// in, the questions come up (import, then removing what isn't in the zip), the report, a reload; the same zip again
+// says "Nothing to change" and writes nothing. A rider never sees it.
+async function dataImportRun(viewport, label) {
+  const phone = label === 'phone';
+  const fail = (what) => { throw new Error(`rodillo-data import (${label}): ${what}`); };
+  const rideAt = (day) => {
+    const t0 = Date.parse(`2026-11-${day}T19:15:00-06:00`);
+    const samples = Array.from({ length: 600 }, (_, i) => ({ t: t0 + i * 1000, power: 150 + (i % 40), hr: 130, cadence: 88, speed: 8, distance: 8 * i }));
+    return buildRide(samples, { name: `Data ride ${day}`, ftp: 217, startMs: t0, segs: null });
+  };
+  const rides = [rideAt(20), rideAt(24)];
+  const plan = { name: 'Block 1', ftp: 217, maxMinutes: 60, days: { '2026-11-26': 'z2-60', '2026-11-27': 'rest' }, settings: { riderKg: 77, garage: null, bike: 'canyon-lux-trail-cf-7' }, settingsSetAt: { riderKg: '2026-11-10T20:00:00Z', garage: '2026-11-14T01:00:00Z', bike: '2026-11-20T16:00:00Z' } };
+  const enc = new TextEncoder();
+  const repoFiles = {
+    'index.json': JSON.stringify({ version: 1, rides: rides.map((r) => r.summary) }), 'coach/plan.json': JSON.stringify(plan),
+    'coach/workouts.json': JSON.stringify({ version: 1, workouts: [] }), 'coach/PROGRAM.md': '# Program\n', 'coach/DAILY.md': '# Daily',
+    'garage/canyon-lux-trail-cf-7.webp': new Uint8Array(WEBP), 'whoop/daily.json': '{}',
+    ...Object.fromEntries(rides.map((r) => [`rides/2026/${r.summary.id}.json`, JSON.stringify(r)])),
+  };
+  const repoZip = Buffer.from(zip(Object.entries(repoFiles).map(([p, d]) => ({ name: `rodillo-data-main/${p}`, data: typeof d === 'string' ? enc.encode(d) : d }))));
+  const api = fakeApi({ role: 'admin', docs: { plan: { name: 'My plan', ftp: 150, days: {}, settings: { setup: 'done' } } }, rides: [{ summary: { id: '2026-11-29T2100', start: '2026-11-30T03:00:00Z', tss: 5, name: 'Test ride' } }] });
+  const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
+  await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
+  await api.route(ctx);
+  await ctx.clock.install({ time: new Date('2026-11-25T08:00:00') });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`data import ${label}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`data import ${label} console: ${m.text()}`); });
+  await page.goto(base, { waitUntil: 'load' });
+  await page.evaluate((a) => localStorage.setItem('rodillo.account', a), JSON.stringify({ ...USER, role: 'admin' }));
+  await page.reload({ waitUntil: 'load' });
+  const press = (sel) => (phone ? page.tap(sel) : page.click(sel));
+  const openAccount = async () => {
+    await press('#btn-settings');
+    await press('#set-tabs button[data-stab="sync"]');
+  };
+  const modal = async (title) => {
+    await page.waitForFunction((t) => !document.querySelector('#modal').classList.contains('hidden') && document.querySelector('#modal-title').textContent === t, title, { timeout: 8000 })
+      .catch(async () => fail(`no "${title}" question (got "${await page.textContent('#modal-title')}", status "${await page.textContent('#dimp-status')}")`));
+    return page.textContent('#modal-body');
+  };
+  await openAccount();
+  await page.waitForSelector('#acct-import', { state: 'visible', timeout: 3000 }).catch(() => fail('the admin has no Import rodillo-data'));
+  await page.setInputFiles('#dimp-file', { name: 'rodillo-data-main.zip', mimeType: 'application/zip', buffer: repoZip });
+  const asked = await modal('Import rodillo-data?');
+  if (!/Rides: 2 to add, 0 changed, 0 already there, 1 on the account but not in the zip\./.test(asked)) fail(`first question: ${asked}`);
+  await press('#modal-ok');
+  const removeText = await modal('Remove 1 thing that isn\'t in the zip?');
+  if (!/2026-11-29T2100/.test(removeText)) fail(`removal question: ${removeText}`);
+  if (await page.evaluate(() => document.activeElement?.id) === 'modal-ok' || !(await page.$('#modal-ok.danger'))) fail('removing is not a red question that starts on Keep them');
+  await press('#modal-ok');
+  const report = await modal('Import done');
+  if (!/Rides: 2 added, 0 updated, 1 removed, 0 unchanged\./.test(report) || !/Plan check: OK\./.test(report) || !/coach\/DAILY\.md/.test(report)) fail(`report: ${report}`);
+  await Promise.all([page.waitForEvent('load', { timeout: 8000 }), press('#modal-ok')]).catch(() => fail('no reload after the import'));
+  if (api.index().rides.map((r) => r.id).join() !== rides.map((r) => r.summary.id).join()) fail(`rides after: ${api.index().rides.map((r) => r.id)}`);
+  const stored = api.doc('plan');
+  if (stored.days['2026-11-26'] !== 'z2-60' || stored.settings.setup !== 'done' || stored.settings.garage?.length !== 2 || !api.state.photos.has('canyon-lux-trail-cf-7')) fail(`plan after: ${JSON.stringify(stored)}`);
+  ok(`${label}: Import rodillo-data (admin): a GitHub zip in, two questions, the report, the reload; rides, plan and photo in the account`);
+
+  const before = api.state.calls.length;
+  await openAccount();
+  await page.setInputFiles('#dimp-file', { name: 'rodillo-data-main.zip', mimeType: 'application/zip', buffer: repoZip });
+  const again = await modal('Nothing to change');
+  if (!/Nothing to change: the account already matches the zip\./.test(again)) fail(`second run: ${again}`);
+  await press('#modal-ok');
+  if (api.state.calls.slice(before).some((c) => c.startsWith('POST'))) fail(`the second run wrote: ${api.state.calls.slice(before).filter((c) => c.startsWith('POST'))}`);
+  await page.waitForFunction(() => document.querySelector('#dimp-status').textContent === 'Nothing to change.', null, { timeout: 3000 }).catch(() => fail('no "Nothing to change." line'));
+  ok(`${label}: the same zip again: "Nothing to change", nothing written, no reload`);
+
+  await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT);
+  await press('#settings [data-close]');
+  await openAccount();
+  await page.waitForSelector('#btn-export', { state: 'visible', timeout: 3000 });
+  if (await page.isVisible('#acct-import')) fail('a rider sees Import rodillo-data');
+  ok(`${label}: a rider never sees Import rodillo-data (and the API refuses it: server/test/worker.mjs)`);
+  await ctx.close();
+}
+
 const only = process.env.SMOKE_ONLY; // e.g. SMOKE_ONLY=twoDevices: one run while working on it (CI runs them all)
 try {
   if (only === 'twoDevices') await twoDevicesRun();
   else if (only === 'newRider') { await newRiderRun(); await signInPageRun({ width: 1280, height: 800 }, 'desktop'); await signInPageRun({ width: 390, height: 844 }, 'phone'); }
   else if (only === 'account') { await accountRun({ width: 1280, height: 800 }, 'desktop'); await accountRun({ width: 390, height: 844 }, 'phone'); }
+  else if (only === 'dataImport') { await dataImportRun({ width: 1280, height: 800 }, 'desktop'); await dataImportRun({ width: 390, height: 844 }, 'phone'); }
   else {
     await run({ width: 1280, height: 800 }, 'desktop');
     await run({ width: 390, height: 844 }, 'phone');
@@ -2623,6 +2704,8 @@ try {
     await signInPageRun({ width: 390, height: 844 }, 'phone');
     await accountRun({ width: 1280, height: 800 }, 'desktop');
     await accountRun({ width: 390, height: 844 }, 'phone');
+    await dataImportRun({ width: 1280, height: 800 }, 'desktop');
+    await dataImportRun({ width: 390, height: 844 }, 'phone');
     await todayRun({ width: 1280, height: 800 }, 'desktop');
     await todayRun({ width: 390, height: 844 }, 'phone');
     await controlsRun({ width: 1280, height: 800 }, 'desktop');
