@@ -5,8 +5,9 @@
 //   /api/auth/*         Better Auth (Continue with Google, sessions)
 //   GET /api/invite     ?code=  -> { status, bound }  what /join shows before Google (counts failed tries)
 //   GET /api/health     -> { ok: true, missing: [secret names not set yet] }
-//   /api/admin/*        invite admin, admins only, same-origin POSTs only (src/admin.js)
-//   /api/me, /api/rides*, /api/garage/*, /api/plan, /api/workouts, /api/mine, /api/notes
+//   /api/admin/*        invites and riders (list, pause, resume, delete), admins only, same-origin POSTs only
+//                       (src/admin.js, src/riders.js)
+//   /api/me, /api/rides*, /api/garage/*, /api/plan, /api/workouts, /api/mine, /api/notes, /api/account/delete
 //                       the rider's own data, signed in only; reads GET, writes same-origin POSTs (src/data.js,
 //                       server/API.md)
 //   GET /admin          the admin page for an admin, a plain "not allowed" page for everyone else (src/pages.js)
@@ -17,11 +18,12 @@
 //
 // Free plan rules: 10 ms CPU per request, no KV, D1 writes kept to what a request really changes.
 import { env as startupEnv } from 'cloudflare:workers';
-import { getAuth } from './auth.js';
+import { PAUSED, getAuth } from './auth.js';
 import { attemptKey, checkInvite } from './invites.js';
 import { adminApi, whoIs } from './admin.js';
 import { DATA_PATH, dataApi } from './data.js';
-import { APP_PAGES, PAGE_HEADERS, adminPage, notAllowedPage, signInPage } from './pages.js';
+import { APP_PAGES, PAGE_HEADERS, adminPage, notAllowedPage, pausedPage, signInPage } from './pages.js';
+import { activeSession } from './riders.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 
@@ -42,8 +44,12 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
 });
 
-/** Better Auth's session for a request's cookies (null when signed out). @param {Env} env */
-const sessionOf = (env) => (/** @type {Headers} */ headers) => getAuth(env).api.getSession({ headers });
+/**
+ * Better Auth's session for a request's cookies: null when signed out, and null for a paused rider (launch session 6:
+ * their sessions are deleted when paused, and this check covers any request in between). Every route uses it.
+ * @param {Env} env
+ */
+const sessionOf = (env) => async (/** @type {Headers} */ headers) => activeSession(await getAuth(env).api.getSession({ headers }));
 
 export default {
   /** @param {Request} req @param {Env} env */
@@ -82,7 +88,11 @@ async function appPage(req, env) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return json({ error: 'get_only' }, 405);
   if (missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);
   const session = await sessionOf(env)(req.headers).catch(() => null);
-  if (!session?.user?.id || !env.ASSETS) return new Response(req.method === 'HEAD' ? null : signInPage(), { headers: PAGE_HEADERS });
+  if (!session?.user?.id || !env.ASSETS) {
+    // a paused rider back from Google gets a plain page that says so, not the sign-in page with an error
+    const paused = new URL(req.url).searchParams.get('error') === PAUSED;
+    return new Response(req.method === 'HEAD' ? null : paused ? pausedPage() : signInPage(), { headers: PAGE_HEADERS });
+  }
   const res = await env.ASSETS.fetch(req);
   const out = new Response(res.body, res);
   out.headers.set('cache-control', 'private, no-cache');

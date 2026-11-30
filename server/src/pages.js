@@ -49,6 +49,12 @@ export function adminPage() {
     </section>
     <section class="card fresh" id="fresh" aria-live="polite" hidden></section>
     <div class="list-head">
+      <h2>Riders</h2>
+      <span class="count" id="rider-count"></span>
+    </div>
+    <p class="note" id="rider-note" role="status">Loading</p>
+    <ul class="list" id="riders"></ul>
+    <div class="list-head">
       <h2>Invites</h2>
       <span class="count" id="count"></span>
     </div>
@@ -115,6 +121,25 @@ export function signInPage() {
     <p class="foot">Got an invite link? Open it to join. <a href="/privacy">Privacy</a></p>
   </main>
   <script type="module" src="/signin.js"></script>
+</body>
+</html>`;
+}
+
+/**
+ * What a paused rider sees after Continue with Google (launch session 6): a plain page, no error, no sign-in button.
+ * The admin's Resume lets them sign in again from the root.
+ */
+export function pausedPage() {
+  return `${HEAD('Rodillo')}
+<body data-page="paused">
+  <main class="narrow">
+    <div class="brand"><span class="logo"></span>rodillo</div>
+    <section class="card">
+      <h1>Your account is paused</h1>
+      <p>Contact Agustín at <a href="mailto:agustin.lagoscharme@gmail.com">agustin.lagoscharme@gmail.com</a>. Your rides and plan are kept.</p>
+    </section>
+    <p class="foot"><a href="/privacy">Privacy</a></p>
+  </main>
 </body>
 </html>`;
 }

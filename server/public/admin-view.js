@@ -78,9 +78,65 @@ export function countLine(list) {
   return `${unused} unused of ${list.length}`;
 }
 
+// ------------------------------------------------------------------ riders (launch session 6)
+/**
+ * One rider as /api/admin/riders sends it (AdminRider in src/riders.js).
+ * @typedef {object} AdminRider
+ * @property {string} id
+ * @property {string} name
+ * @property {string} email
+ * @property {'admin' | 'rider'} role
+ * @property {number} joined
+ * @property {number | null} lastActive
+ * @property {number} rides
+ * @property {'active' | 'paused'} status
+ * @property {number | null} pausedAt
+ */
+
+export const RIDER_LABEL = /** @type {const} */ ({ active: 'Active', paused: 'Paused' });
+
+/** "today", "yesterday", "3 days ago", "never". @param {number | null} ms @param {number} now @param {Dates} dates */
+export function ago(ms, now, dates) {
+  if (ms == null) return 'never';
+  const days = Math.floor((now - ms) / DAY);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  return days < 14 ? `${days} days ago` : dates.day(ms);
+}
+
+/** The line under a rider's name. @param {AdminRider} r @param {number} now @param {Dates} dates */
+export function riderLine(r, now, dates) {
+  const rides = `${r.rides} ${r.rides === 1 ? 'ride' : 'rides'}`;
+  const paused = r.status === 'paused' && r.pausedAt ? ` Paused ${dates.day(r.pausedAt)}.` : '';
+  return `Joined ${dates.day(r.joined)}. Last active ${ago(r.lastActive, now, dates)}. ${rides}.${paused}`;
+}
+
+/** Buttons a rider gets: none for an admin account (the admin's own included). @param {AdminRider} r */
+export function riderActions(r) {
+  if (r.role === 'admin') return /** @type {const} */ ([]);
+  return r.status === 'paused' ? /** @type {const} */ (['resume', 'delete']) : /** @type {const} */ (['pause', 'delete']);
+}
+
+/** Whether the typed email confirms deleting this rider (any case, spaces trimmed). @param {string} typed @param {AdminRider} r */
+export const emailConfirms = (typed, r) => !!r.email && typed.trim().toLowerCase() === r.email.trim().toLowerCase();
+
+/** "2 riders, 1 paused". @param {AdminRider[]} list */
+export function riderCount(list) {
+  const riders = list.filter((r) => r.role !== 'admin');
+  if (!riders.length) return '';
+  const paused = riders.filter((r) => r.status === 'paused').length;
+  return `${riders.length} ${riders.length === 1 ? 'rider' : 'riders'}${paused ? `, ${paused} paused` : ''}`;
+}
+
+/** What to say when a rider action fails. @param {string | undefined} code @param {number} [status] */
+export const riderError = (code, status) => (code === 'not_found' ? 'That rider is gone. Reload the list.' : errorText(code, status));
+
 /** What to say when a request fails. @param {string | undefined} code @param {number} [status] */
 export function errorText(code, status) {
   switch (code) {
+    case 'self': return "You can't pause or delete your own account.";
+    case 'admin_account': return "An admin account can't be paused or deleted here.";
+    case 'confirm': return "The email doesn't match. Type the rider's email to delete.";
     case 'bad_email': return "That email doesn't look right. Leave it empty for any Google account.";
     case 'bad_days': return 'Pick how long the invite lasts.';
     case 'signed_out': return 'You were signed out. Reload the page to sign in again.';

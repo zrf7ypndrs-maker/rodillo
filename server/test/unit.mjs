@@ -1,11 +1,16 @@
-// Pure parts: invite code format and the /join page's words. No Worker needed.
+// Pure parts: invite code format, the /join page's words, the data API's checks, and the account rules (session 6:
+// what a delete touches, who can be paused or deleted, the riders list, the paused page). No Worker needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ALPHABET, CODE_LENGTH, inviteState, newCode, normalizeCode, normalizeEmail } from '../src/invites.js';
 import { joinView } from '../public/join-messages.js';
 import { createInput, listState, refuseRequest } from '../src/admin.js';
-import { actionsFor, countLine, detailLine, errorText, expiresIn, localDates, shareData, shareText } from '../public/admin-view.js';
-import { escapeHtml, notAllowedPage, signInPage } from '../src/pages.js';
+import {
+  RIDER_LABEL, actionsFor, ago, countLine, detailLine, emailConfirms, errorText, expiresIn, localDates, riderActions, riderCount, riderError, riderLine,
+  shareData, shareText,
+} from '../public/admin-view.js';
+import { escapeHtml, notAllowedPage, pausedPage, signInPage } from '../src/pages.js';
+import { activeSession, deleteSql, ownKeys, refuseTarget, toMs, toRider } from '../src/riders.js';
 import { signInView } from '../public/signin-view.js';
 import { migrationsSql } from '../tools/auth-schema.mjs';
 import { checkDoc, indexJson, readBody, rideKey, routeOf } from '../src/data.js';
@@ -322,4 +327,92 @@ test('readBody: the body up to max bytes, null past it', async () => {
   assert.equal(await readBody(req('héllo'), 5), null);
   assert.equal(await readBody(req('x'.repeat(100)), 10), null, 'well past max: stops reading');
   assert.equal(await readBody(new Request('https://x.example/'), 10), '');
+});
+
+// ------------------------------------------------------------------ accounts: delete, pause, the riders list (session 6)
+
+test('ownKeys: only objects under "<user id>/", never another id that starts the same', () => {
+  const keys = ['abc/rides/1.json', 'abc/garage/x.webp', 'abc2/rides/1.json', 'ab/rides/1.json', 'abc', 'abc/', 'x/abc/rides/1.json'];
+  assert.deepEqual(ownKeys(keys, 'abc'), ['abc/rides/1.json', 'abc/garage/x.webp']);
+  assert.deepEqual(ownKeys(keys, 'abc2'), ['abc2/rides/1.json']);
+  assert.deepEqual(ownKeys(keys, ''), [], 'no id: nothing (never the whole bucket)');
+  assert.deepEqual(ownKeys(keys, 'a/b'), []);
+  assert.deepEqual(ownKeys(/** @type {any} */ ([null, 7, 'abc/x']), 'abc'), ['abc/x']);
+});
+
+test('deleteSql: every statement is scoped to the one user id, invites keep their row', () => {
+  const sql = deleteSql();
+  assert.ok(sql.every((s) => /\?1/.test(s) && !/\?2/.test(s)), 'one parameter: the user id');
+  assert.ok(sql.every((s) => /WHERE/.test(s)), 'no statement without a WHERE');
+  assert.match(sql[0], /^UPDATE invites SET used_by = NULL WHERE used_by = \?1$/);
+  assert.ok(!sql.some((s) => /DELETE FROM invites/.test(s)), 'used invites stay as a record');
+  for (const t of ['rides', 'docs', 'session', 'account', '"user"']) assert.ok(sql.some((s) => s.startsWith(`DELETE FROM ${t} `)), t);
+  assert.match(sql.at(-1), /^DELETE FROM "user"/, 'the user row last');
+});
+
+test('refuseTarget: no such rider, the admin\'s own account, any admin account', () => {
+  assert.deepEqual(refuseTarget(null, 'a'), { status: 404, error: 'not_found' });
+  assert.deepEqual(refuseTarget({ id: 'a', role: 'admin' }, 'a'), { status: 409, error: 'self' });
+  assert.deepEqual(refuseTarget({ id: 'b', role: 'admin' }, 'a'), { status: 409, error: 'admin_account' });
+  assert.equal(refuseTarget({ id: 'b', role: 'rider' }, 'a'), null);
+});
+
+test('toRider and toMs: the riders list from D1\'s mixed date formats', () => {
+  assert.equal(toMs(null), null);
+  assert.equal(toMs(''), null);
+  assert.equal(toMs(1764500000000), 1764500000000);
+  assert.equal(toMs('1764500000000'), 1764500000000);
+  assert.equal(toMs('2026-11-30T12:00:00.000Z'), Date.parse('2026-11-30T12:00:00.000Z'));
+  assert.equal(toMs('nope'), null);
+  const r = toRider({ id: 'u1', name: 'Ana', email: 'ana@example.com', role: 'rider', createdAt: '2026-11-29T10:00:00.000Z', pausedAt: null,
+    session_at: '2026-11-30T09:00:00.000Z', ride_at: Date.parse('2026-11-30T11:00:00Z'), doc_at: null, rides: 3 });
+  assert.deepEqual(r, { id: 'u1', name: 'Ana', email: 'ana@example.com', role: 'rider', joined: Date.parse('2026-11-29T10:00:00Z'), lastActive: Date.parse('2026-11-30T11:00:00Z'), rides: 3, status: 'active', pausedAt: null });
+  const p = toRider({ id: 'u2', email: 'b@example.com', role: 'weird', createdAt: 5, pausedAt: 99, rides: null });
+  assert.deepEqual([p.status, p.pausedAt, p.role, p.name, p.lastActive, p.rides], ['paused', 99, 'rider', '', null, 0]);
+});
+
+test('activeSession: signed out and paused riders are signed out for every route', () => {
+  assert.equal(activeSession(null), null);
+  assert.equal(activeSession({ user: {} }), null);
+  const s = { user: { id: 'u', pausedAt: null } };
+  assert.equal(activeSession(s), s);
+  assert.equal(activeSession({ user: { id: 'u', pausedAt: 1764500000000 } }), null);
+});
+
+test('the paused page: plain words, the contact, no sign-in button, no error', () => {
+  const html = pausedPage();
+  assert.match(html, /<h1>Your account is paused<\/h1>/);
+  assert.match(html, /Contact Agustín at <a href="mailto:agustin.lagoscharme@gmail.com">/);
+  assert.doesNotMatch(html, /Continue with Google|<script|error|—/);
+  assert.doesNotMatch(html, /style=/, 'no inline styles (page CSP)');
+  const v = signInView({ signin: 'failed', error: 'account_paused' });
+  assert.equal(v.title, 'Your account is paused');
+  assert.equal(v.error, '');
+  assert.equal(joinView({ error: 'account_paused' }).title, 'Your account is paused');
+  assert.equal(joinView({ error: 'account_paused' }).google, false);
+});
+
+test('/admin riders: the line under a name, the buttons, the count, the typed email, the errors', () => {
+  const dates = localDates('UTC');
+  const now = Date.parse('2026-11-30T12:00:00Z');
+  const r = { id: 'u', name: 'Ana', email: 'Ana@Example.com', role: /** @type {const} */ ('rider'), joined: Date.parse('2026-11-20T12:00:00Z'), lastActive: now - 3 * 86_400_000, rides: 1, status: /** @type {const} */ ('active'), pausedAt: null };
+  assert.equal(riderLine(r, now, dates), 'Joined Nov 20. Last active 3 days ago. 1 ride.');
+  assert.equal(riderLine({ ...r, status: 'paused', pausedAt: now, rides: 4, lastActive: null }, now, dates), 'Joined Nov 20. Last active never. 4 rides. Paused Nov 30.');
+  assert.equal(ago(now - 1000, now, dates), 'today');
+  assert.equal(ago(now - 86_400_000, now, dates), 'yesterday');
+  assert.equal(ago(now - 20 * 86_400_000, now, dates), 'Nov 10');
+  assert.deepEqual(riderActions(r), ['pause', 'delete']);
+  assert.deepEqual(riderActions({ ...r, status: 'paused' }), ['resume', 'delete']);
+  assert.deepEqual(riderActions({ ...r, role: 'admin' }), [], 'nothing for an admin account, the admin\'s own included');
+  assert.equal(RIDER_LABEL.paused, 'Paused');
+  assert.equal(riderCount([]), '');
+  assert.equal(riderCount([r, { ...r, role: 'admin' }]), '1 rider');
+  assert.equal(riderCount([r, { ...r, status: 'paused' }]), '2 riders, 1 paused');
+  assert.ok(emailConfirms(' ana@example.COM ', r));
+  assert.ok(!emailConfirms('ana@example.co', r) && !emailConfirms('', r));
+  assert.match(riderError('self'), /your own account/);
+  assert.match(riderError('admin_account'), /admin account/);
+  assert.match(riderError('confirm'), /email doesn't match/);
+  assert.match(riderError('not_found', 404), /gone/);
+  assert.match(errorText('not_found', 404), /Something went wrong \(404\)/, 'invites keep their own words');
 });

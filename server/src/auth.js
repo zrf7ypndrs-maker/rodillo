@@ -12,6 +12,7 @@
 import { betterAuth } from 'better-auth';
 import { APIError, addOAuthServerContext, createAuthMiddleware, getOAuthState } from 'better-auth/api';
 import { attemptKey, checkInvite, claimInvite, recordFailure, tooManyFailures } from './invites.js';
+import { isPaused } from './riders.js';
 
 /**
  * @typedef {object} Env
@@ -39,6 +40,9 @@ const MESSAGES = /** @type {Record<string, string>} */ ({
   wrong_email: 'That invite is for a different Google account.',
   too_many: 'Too many wrong codes from this network. Try again in an hour.',
 });
+
+/** What a paused rider is told; the error code Google's return carries (?error=account_paused). */
+export const PAUSED = 'account_paused';
 
 /**
  * The client address Cloudflare saw. Tests set the same header.
@@ -88,6 +92,13 @@ export function authOptions(env, { now = Date.now } = {}) {
       expiresIn: 60 * DAY_S, // riders sign in about every two months per browser
       updateAge: DAY_S, // at most one session write per rider per day
     },
+    user: {
+      // launch session 6: set by the admin's Pause (src/riders.js). Better Auth reads it with the session's user, so
+      // every request sees it at no extra query; input: false, so no sign-in or profile update can set or clear it.
+      additionalFields: {
+        pausedAt: { type: /** @type {const} */ ('number'), required: false, input: false, returned: true },
+      },
+    },
     advanced: {
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
     },
@@ -121,6 +132,14 @@ export function authOptions(env, { now = Date.now } = {}) {
             }
             // The id the invite was claimed for is the id the account gets (Better Auth keeps a hook's id).
             return { data: { ...user, id } };
+          },
+        },
+      },
+      session: {
+        create: {
+          // a paused rider gets no session (launch session 6): Google sends them back with ?error=account_paused
+          before: async (session) => {
+            if (await isPaused(db, session.userId)) throw new APIError('FORBIDDEN', { code: PAUSED, message: 'This Rodillo account is paused.' });
           },
         },
       },

@@ -9,8 +9,14 @@
 //   POST /api/admin/invites          -> { invites: AdminInvite[] }   newest first, at most LIST_LIMIT
 //   POST /api/admin/invites/create   { email?, days? } -> { invite: AdminInvite }
 //   POST /api/admin/invites/revoke   { code } -> { invite: AdminInvite } | 409 { error: 'not_revocable', state }
-// Refusals: 405 method, 403 cross_origin, 415 json_only, 401 signed_out, 403 not_admin, 400 bad_request.
+//   POST /api/admin/riders           -> { riders: AdminRider[], self }   newest first (launch session 6, src/riders.js)
+//   POST /api/admin/riders/pause     { id } -> { rider }   ends their sessions, refuses new ones; data untouched
+//   POST /api/admin/riders/resume    { id } -> { rider }
+//   POST /api/admin/riders/delete    { id, email } -> { deleted: id }   email typed as confirmation; everything goes
+// Refusals: 405 method, 403 cross_origin, 415 json_only, 401 signed_out, 403 not_admin, 400 bad_request; rider actions
+// 404 not_found, 409 self (the admin's own account), 409 admin_account (any admin), 400 confirm (email doesn't match).
 import { INVITE_DAYS, createInvite, normalizeCode, normalizeEmail } from './invites.js';
+import { RIDERS_SQL, deleteRider, pauseRider, refuseTarget, resumeRider, toRider } from './riders.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 /** @typedef {import('./invites.js').InviteRow} InviteRow */
@@ -131,7 +137,7 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
  */
 export async function adminApi(req, env, { getSession, now = Date.now }) {
   const path = new URL(req.url).pathname;
-  const routes = ['/api/admin/invites', '/api/admin/invites/create', '/api/admin/invites/revoke'];
+  const routes = ['/api/admin/invites', '/api/admin/invites/create', '/api/admin/invites/revoke', ...RIDER_ROUTES];
   if (!routes.includes(path)) return json({ error: 'not_found' }, 404);
   const refused = refuseRequest(req, env.BETTER_AUTH_URL);
   if (refused) return json({ error: refused.error }, refused.status);
@@ -142,6 +148,7 @@ export async function adminApi(req, env, { getSession, now = Date.now }) {
   const t = now();
   const base = env.BETTER_AUTH_URL;
 
+  if (RIDER_ROUTES.includes(path)) return riderApi(path, body, env, who.id, t);
   if (path === '/api/admin/invites') {
     const r = await env.DB.prepare(`${SELECT} ORDER BY i.created_at DESC LIMIT ?1`).bind(LIST_LIMIT).all();
     return json({ invites: r.results.map((row) => toAdmin(/** @type {any} */ (row), base, t)) });
@@ -161,4 +168,37 @@ export async function adminApi(req, env, { getSession, now = Date.now }) {
   if (!row) return json({ error: 'not_found' }, 404);
   if (!done) return json({ error: 'not_revocable', state: listState(row, t) }, 409);
   return json({ invite: toAdmin(row, base, t) });
+}
+
+const RIDER_ROUTES = ['/api/admin/riders', '/api/admin/riders/pause', '/api/admin/riders/resume', '/api/admin/riders/delete'];
+
+/** @param {D1Database} db @param {string} id */
+async function riderById(db, id) {
+  const r = await db.prepare(`${RIDERS_SQL.replace(/ORDER BY[\s\S]*$/, '')} WHERE u.id = ?1`).bind(id).first();
+  return r ? toRider(r) : null;
+}
+
+/**
+ * The rider endpoints, after the admin check. Pause, resume and delete never touch an admin account.
+ * @param {string} path @param {any} body @param {Env} env @param {string} adminId @param {number} now
+ */
+async function riderApi(path, body, env, adminId, now) {
+  if (path === '/api/admin/riders') {
+    const r = await env.DB.prepare(RIDERS_SQL).all();
+    return json({ riders: r.results.map((row) => toRider(/** @type {any} */ (row))), self: adminId });
+  }
+  const id = typeof body?.id === 'string' && body.id.length <= 64 ? body.id : '';
+  if (!id) return json({ error: 'bad_request', why: 'id: the rider' }, 400);
+  const target = await riderById(env.DB, id);
+  const refused = refuseTarget(target, adminId);
+  if (refused) return json({ error: refused.error }, refused.status);
+  if (path === '/api/admin/riders/delete') {
+    // the admin types the rider's email to confirm; checked here too, so a stray request can't delete anyone
+    if (normalizeEmail(body?.email) !== normalizeEmail(target.email)) return json({ error: 'confirm' }, 400);
+    await deleteRider(env, id);
+    return json({ deleted: id });
+  }
+  if (path === '/api/admin/riders/pause') await pauseRider(env, id, now);
+  else await resumeRider(env, id);
+  return json({ rider: await riderById(env.DB, id) });
 }

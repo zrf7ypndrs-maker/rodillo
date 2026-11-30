@@ -17,6 +17,7 @@
 import { refuseRequest } from './admin.js';
 import { LIMITS } from './limits.js';
 import { RIDE_ID, prepareRides } from './summary.js';
+import { deleteRider } from './riders.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 /** @typedef {import('./types.js').DocName} DocName */
@@ -28,7 +29,7 @@ import { RIDE_ID, prepareRides } from './summary.js';
 const DOC_PATHS = { '/api/plan': 'plan', '/api/workouts': 'workouts', '/api/mine': 'mine', '/api/notes': 'notes' };
 
 /** Paths this module answers (src/index.js sends them here). */
-export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes)$/;
+export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes|account\/delete)$/;
 
 /** A bike model id (js/engine/garage.js BIKE_MODELS keys, e.g. canyon-lux-trail-cf-7): the R2 key's last part. */
 export const MODEL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -42,6 +43,7 @@ export function routeOf(method, path) {
   /** @type {Route | null} */
   let r = null;
   if (path === '/api/me') r = { op: 'me', kind: 'read' };
+  else if (path === '/api/account/delete') r = { op: 'deleteAccount', kind: 'write' };
   else if (path === '/api/rides') r = { op: 'index', kind: 'read' };
   else if (path === '/api/rides/save') r = { op: 'save', kind: 'write' };
   else if (path === '/api/rides/delete') r = { op: 'delete', kind: 'write' };
@@ -243,6 +245,23 @@ async function putPhoto(req, env, uid, model) {
 }
 
 /**
+ * Delete my account (launch session 6): everything of this rider's goes (src/riders.js deleteRider, the same routine as
+ * the admin's Delete). The body must say { confirm: 'DELETE' } (the word the rider typed). The admin's own account is
+ * refused: it would leave Rodillo without an admin.
+ * @param {Request} req @param {Env} env @param {string} uid
+ */
+async function deleteAccount(req, env, uid) {
+  const text = await readBody(req, 1024);
+  let b;
+  try { b = JSON.parse(text ?? ''); } catch { b = null; }
+  if (b?.confirm !== 'DELETE') return json({ error: 'confirm', why: 'confirm: DELETE' }, 400);
+  const r = await env.DB.prepare('SELECT role FROM "user" WHERE id = ?1').bind(uid).first();
+  if (r?.role === 'admin') return json({ error: 'admin_account' }, 403);
+  const { objects } = await deleteRider(env, uid);
+  return json({ ok: true, objects });
+}
+
+/**
  * Handles the data paths (DATA_PATH). The caller has already made sure the secrets exist.
  * @param {Request} req @param {Env} env
  * @param {{ getSession: GetSession, now?: () => number }} deps
@@ -276,6 +295,7 @@ export async function dataApi(req, env, { getSession, now = Date.now }) {
     case 'getDoc': return getDoc(env, uid, route.name);
     case 'photo': return photo(env, uid, route.model);
     case 'putPhoto': return putPhoto(req, env, uid, route.model);
+    case 'deleteAccount': return deleteAccount(req, env, uid);
     default: return putDoc(req, env, uid, route.name, now());
   }
 }

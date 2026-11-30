@@ -53,6 +53,11 @@ const PROBLEMS = {
     body: 'Too many wrong codes came from this network. Wait an hour, then try again.',
     google: false, signIn: true, field: false,
   },
+  account_paused: {
+    title: 'Your account is paused',
+    body: 'Contact Agustín at agustin.lagoscharme@gmail.com. Your rides and plan are kept.',
+    google: false, signIn: false, field: false,
+  },
   failed: {
     title: "Google sign-in didn't finish",
     body: 'Nothing was created. Try again.',

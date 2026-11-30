@@ -19,6 +19,7 @@ const BODY = 'Sign in with the Google account you joined with.';
  */
 export function signInView({ signin = null, error = null } = {}) {
   if (signin === 'failed' || error) {
+    if (error === 'account_paused') return { title: 'Your account is paused', body: 'Contact Agustín at agustin.lagoscharme@gmail.com. Your rides and plan are kept.', error: '' };
     if (error && error.startsWith('invite_')) {
       return { title: TITLE, body: BODY, error: "This Google account isn't in Rodillo yet. Open the link in your invite to join, or pick the account you joined with." };
     }

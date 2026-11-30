@@ -30,7 +30,7 @@
 
 /**
  * @typedef {object} Route What a request asks for (routeOf()).
- * @property {'me' | 'index' | 'ride' | 'save' | 'delete' | 'getDoc' | 'putDoc' | 'photo' | 'putPhoto'} op
+ * @property {'me' | 'index' | 'ride' | 'save' | 'delete' | 'getDoc' | 'putDoc' | 'photo' | 'putPhoto' | 'deleteAccount'} op
  * @property {'read' | 'write'} kind
  * @property {string} [id]      ride id (op 'ride')
  * @property {DocName} [name]   doc (ops 'getDoc', 'putDoc')

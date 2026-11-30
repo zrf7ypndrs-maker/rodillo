@@ -7,6 +7,8 @@ import { BASE, Jar, STAMP, TEST_ENV, startWorker } from './harness.mjs';
 import { MAX_FAILED, createInvite } from '../src/invites.js';
 import { authOptions } from '../src/auth.js';
 import { dataApi, photoFrom } from '../src/data.js';
+import { adminApi } from '../src/admin.js';
+import { activeSession } from '../src/riders.js';
 import { LIMITS } from '../src/limits.js';
 import { prepareRides } from '../src/summary.js';
 import { schemaDrift } from '../tools/auth-schema.mjs';
@@ -232,7 +234,7 @@ async function account(role) {
   const r = await w.signIn({ code: inv.code, profile: p, ip: ipOf() });
   assert.equal(r.error, null);
   if (role === 'admin') await w.db.prepare('UPDATE "user" SET role = \'admin\' WHERE id = ?1').bind(r.session.user.id).run();
-  return { jar: r.jar, id: r.session.user.id, email: p.email };
+  return { jar: r.jar, id: r.session.user.id, email: p.email, profile: p };
 }
 
 /** POST to an admin endpoint the way /admin does (same origin, JSON). */
@@ -409,7 +411,13 @@ test('signed out, the root and /index.html get only the sign-in page: no app scr
   // the privacy page stays public: Google's consent screen links to it
   const privacy = await w.request('/privacy');
   assert.equal(privacy.status, 200);
-  assert.match(await privacy.text(), /Privacy/);
+  const text = await privacy.text();
+  assert.match(text, /Privacy/);
+  // launch session 6: the page for the new app, in plain words (what, where, who, no selling, the two services,
+  // export and delete, the admin's pause and delete, the contact, the spot session 9 fills)
+  for (const want of [/Cloudflare D1/, /Cloudflare R2/, /technical access/, /isn't sold/, /no ads/, /<b>Google<\/b>, for signing in, and <b>Cloudflare<\/b>/,
+    /Export my data/, /Delete my account/, /can pause an account/, /agustin\.lagoscharme@gmail\.com/, /id="claude"/]) assert.match(text, want);
+  assert.doesNotMatch(text, /GitHub|WHOOP|used by its author only|legal advice|\u2014/);
   // /join and /api keep working signed out; the old WHOOP page (GitHub only) isn't on this address
   assert.match(await (await w.request('/join')).text(), /Join Rodillo/);
   assert.equal((await w.request('/api/me')).status, 401);
@@ -1004,4 +1012,237 @@ test('data API: every endpoint stays well under 50 D1 queries per request, sessi
   assert.ok(root <= 3, `GET / session check: ${root} queries`);
   seen.push(`GET / ${root}`);
   t.diagnostic(`D1 queries: Better Auth warm-up ${warmUp} (once per isolate), then ${seen.join(', ')}`);
+});
+
+// ------------------------------------------------------------------ accounts: delete, pause, the riders list (session 6)
+
+/** A rider with something in every store: 2 rides, plan, notes, mine, a bike photo, and the invite they joined with. */
+async function riderWithData(role = 'rider') {
+  const a = await account(role);
+  const rides = [makeRide({ start: '2026-11-10T06:00:00Z', minutes: 10 }), makeRide({ start: '2026-11-11T06:00:00Z', minutes: 10, seed: 3 })];
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides } })).status, 200);
+  for (const [doc, body] of [['plan', { name: 'P', days: { '2026-12-01': 'z2-60' } }], ['notes', '# notes'], ['mine', { version: 1, workouts: [], deleted: {} }]]) {
+    assert.equal((await api(`/${doc}`, { jar: a.jar, body: { version: 0, doc: body } })).status, 200, doc);
+  }
+  assert.equal((await api('/garage/canyon-lux-trail-cf-7', { jar: a.jar, body: { image: b64(webp(4096)) } })).status, 200);
+  const inv = (await w.db.prepare('SELECT code FROM invites WHERE used_by = ?1').bind(a.id).first()).code;
+  return { ...a, rides: rides.map((r) => r.summary.id), invite: inv };
+}
+
+/** Everything D1 and R2 hold for a user id. */
+async function holdings(uid) {
+  const count = async (sql) => (await w.db.prepare(sql).bind(uid).first()).n;
+  return {
+    user: await count('SELECT COUNT(*) AS n FROM "user" WHERE id = ?1'),
+    sessions: await count('SELECT COUNT(*) AS n FROM session WHERE "userId" = ?1'),
+    accounts: await count('SELECT COUNT(*) AS n FROM account WHERE "userId" = ?1'),
+    rides: await count('SELECT COUNT(*) AS n FROM rides WHERE user_id = ?1'),
+    docs: await count('SELECT COUNT(*) AS n FROM docs WHERE user_id = ?1'),
+    r2: (await r2Keys(uid)).length,
+  };
+}
+const FULL = { user: 1, sessions: 1, accounts: 1, rides: 2, docs: 3, r2: 3 };
+const GONE = { user: 0, sessions: 0, accounts: 0, rides: 0, docs: 0, r2: 0 };
+
+test('delete my account: everything of rider A goes, rider B keeps every ride, doc and photo; the invite stays as a record', async () => {
+  const a = await riderWithData(), b = await riderWithData();
+  assert.deepEqual(await holdings(a.id), FULL);
+  assert.deepEqual(await holdings(b.id), FULL);
+  const bIndex = (await api('/rides', { jar: b.jar })).text;
+  const bPlan = (await api('/plan', { jar: b.jar })).body;
+  const del = await api('/account/delete', { jar: a.jar, body: { confirm: 'DELETE' } });
+  assert.deepEqual([del.status, del.body], [200, { ok: true, objects: 3 }]);
+  assert.deepEqual(await holdings(a.id), GONE);
+  // rider B: untouched, through the API and in storage
+  assert.deepEqual(await holdings(b.id), FULL);
+  assert.equal((await api('/rides', { jar: b.jar })).text, bIndex);
+  assert.deepEqual((await api('/plan', { jar: b.jar })).body, bPlan);
+  assert.equal((await api(`/rides/${b.rides[0]}`, { jar: b.jar })).status, 200);
+  assert.equal((await api('/garage/canyon-lux-trail-cf-7', { jar: b.jar })).status, 200);
+  // A's invite stays used, without the link to the account; the admin list shows "a deleted account"
+  const inv = await row(a.invite);
+  assert.ok(inv.used_at > 0);
+  assert.equal(inv.used_by, null);
+  assert.equal((await row(b.invite)).used_by, b.id);
+  // A's old cookie is dead; the same Google account is a stranger now: no invite, no account
+  assert.equal((await api('/me', { jar: a.jar })).status, 401);
+  assert.equal((await w.request('/', { jar: a.jar }).then((r) => r.text())).includes('data-page="app-signin"'), true);
+  const again = await w.signIn({ profile: a.profile, ip: ipOf() });
+  assert.equal(again.error, 'invite_missing', 'signing in again needs a new invite');
+  assert.deepEqual(await users(a.email), []);
+  const back = await w.signIn({ code: (await invite()).code, profile: a.profile, ip: ipOf() });
+  assert.equal(back.error, null, 'a new invite works');
+  assert.notEqual(back.session.user.id, a.id, 'a new, empty account');
+  assert.deepEqual((await api('/rides', { jar: back.jar })).body, { version: 1, rides: [] });
+});
+
+test('delete my account: refused signed out, cross-origin, without DELETE, and for the admin; nothing goes', async () => {
+  const a = await riderWithData();
+  assert.deepEqual(await api('/account/delete', { body: { confirm: 'DELETE' } }).then((r) => [r.status, r.body.error]), [401, 'signed_out']);
+  assert.equal((await api('/account/delete', { jar: a.jar, body: { confirm: 'DELETE' }, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await api('/account/delete', { jar: a.jar, body: { confirm: 'DELETE' }, headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await api('/account/delete', { jar: a.jar, body: { confirm: 'DELETE' }, headers: { 'content-type': 'text/plain' } })).status, 415);
+  assert.equal((await api('/account/delete', { jar: a.jar, method: 'GET' })).status, 405);
+  for (const body of [{}, { confirm: 'delete' }, { confirm: true }, 'not json']) {
+    assert.deepEqual(await api('/account/delete', { jar: a.jar, body }).then((r) => [r.status, r.body?.error]), [400, 'confirm'], JSON.stringify(body));
+  }
+  assert.deepEqual(await holdings(a.id), FULL);
+  const admin = await riderWithData('admin');
+  assert.deepEqual(await api('/account/delete', { jar: admin.jar, body: { confirm: 'DELETE' } }).then((r) => [r.status, r.body.error]), [403, 'admin_account']);
+  assert.deepEqual(await holdings(admin.id), FULL);
+});
+
+test('admin riders: the list shows name, email, joined, last active, rides and status, newest first', async () => {
+  const admin = await account('admin');
+  const a = await riderWithData();
+  const list = await admin_('riders', admin.jar);
+  assert.equal(list.status, 200);
+  assert.equal(list.body.self, admin.id);
+  const me = list.body.riders.find((r) => r.id === a.id);
+  assert.equal(me.email, a.email);
+  assert.equal(me.name, a.email.split('@')[0]);
+  assert.equal(me.role, 'rider');
+  assert.equal(me.rides, 2);
+  assert.equal(me.status, 'active');
+  assert.equal(me.pausedAt, null);
+  assert.ok(Math.abs(me.joined - Date.now()) < 60_000, 'joined just now');
+  assert.ok(me.lastActive >= me.joined - 1000, 'last active: the save and the docs');
+  assert.equal(list.body.riders.find((r) => r.id === admin.id).role, 'admin');
+  const joined = list.body.riders.map((r) => r.joined);
+  assert.deepEqual(joined, [...joined].sort((x, y) => y - x));
+});
+
+/** POST to an admin rider endpoint. */
+const admin_ = (path, jar, body = {}, o = {}) => admin(path, { jar, body, ...o });
+
+test('pause: the open session is refused on its next request, sign-in shows the paused page; resume and everything is there', async () => {
+  const admin = await account('admin');
+  const a = await riderWithData();
+  const other = await riderWithData();
+  const before = (await api('/rides', { jar: a.jar })).text;
+  const p = await admin_('riders/pause', admin.jar, { id: a.id });
+  assert.equal(p.status, 200);
+  assert.equal(p.body.rider.status, 'paused');
+  assert.ok(p.body.rider.pausedAt > 0);
+  // the open session (Bluefy, say): every next request is signed out, the root is the sign-in page
+  assert.deepEqual(await api('/rides', { jar: a.jar }).then((r) => [r.status, r.body.error]), [401, 'signed_out']);
+  assert.equal((await api('/plan', { jar: a.jar, body: { version: 1, doc: {} } })).status, 401);
+  assert.match(await w.request('/', { jar: a.jar }).then((r) => r.text()), /data-page="app-signin"/);
+  assert.equal((await holdings(a.id)).sessions, 0, 'every session ended');
+  // signing in again: no session, back on the root with the reason, which serves the paused page
+  const s = await w.signIn({ profile: a.profile, ip: ipOf() });
+  assert.equal(s.error, 'account_paused');
+  assert.equal(s.session, null);
+  assert.equal((await holdings(a.id)).sessions, 0, 'no session made');
+  const jar = new Jar(), ip = ipOf();
+  const via = new ApiSync({ fetchImpl: (url, init = {}) => w.request(url, { ...init, jar, ip, headers: { ...(init.headers || {}), origin: BASE } }) });
+  const fromApp = await w.finishGoogle({ url: new URL(await via.signInUrl('/?signin=done', '/?signin=failed')), jar, ip, profile: a.profile });
+  assert.deepEqual([fromApp.location.pathname, fromApp.location.searchParams.get('signin'), fromApp.error], ['/', 'failed', 'account_paused']);
+  const page = await w.request(fromApp.location.pathname + fromApp.location.search);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.match(html, /data-page="paused"/);
+  assert.match(html, /Your account is paused/);
+  assert.match(html, /Contact Agustín/);
+  assert.doesNotMatch(html, /Continue with Google|error/i, 'a plain page, not an error');
+  // their data stays while paused; another rider is untouched
+  assert.deepEqual({ ...(await holdings(a.id)), sessions: 1 }, FULL);
+  assert.deepEqual(await holdings(other.id), FULL);
+  assert.equal((await api('/rides', { jar: other.jar })).status, 200);
+  // resume: signs in again with no invite, same account, every ride and doc there
+  const r = await admin_('riders/resume', admin.jar, { id: a.id });
+  assert.equal(r.body.rider.status, 'active');
+  const back = await w.signIn({ profile: a.profile, ip: ipOf() });
+  assert.equal(back.error, null);
+  assert.equal(back.session.user.id, a.id);
+  assert.equal((await api('/rides', { jar: back.jar })).text, before);
+  assert.deepEqual((await api('/plan', { jar: back.jar })).body.doc, { name: 'P', days: { '2026-12-01': 'z2-60' } });
+  assert.equal((await api('/notes', { jar: back.jar })).body.doc, '# notes');
+  assert.equal((await api('/garage/canyon-lux-trail-cf-7', { jar: back.jar })).status, 200);
+  // a session already open when the flag is set (a race with the pause): refused on its next request too
+  await w.db.prepare('UPDATE "user" SET "pausedAt" = ?2 WHERE id = ?1').bind(a.id, Date.now()).run();
+  assert.equal((await api('/rides', { jar: back.jar })).status, 401, 'the flag is checked on every request');
+  assert.equal((await w.request('/admin', { jar: back.jar })).status, 401);
+  await w.db.prepare('UPDATE "user" SET "pausedAt" = NULL WHERE id = ?1').bind(a.id).run();
+  assert.equal((await api('/rides', { jar: back.jar })).status, 200);
+});
+
+test('admin delete: rider A goes entirely, rider B is untouched; the email must be typed', async () => {
+  const admin = await account('admin');
+  const a = await riderWithData(), b = await riderWithData();
+  assert.deepEqual(await admin_('riders/delete', admin.jar, { id: a.id }).then((r) => [r.status, r.body.error]), [400, 'confirm']);
+  assert.equal((await admin_('riders/delete', admin.jar, { id: a.id, email: b.email })).status, 400, "another rider's email");
+  assert.deepEqual(await holdings(a.id), FULL);
+  const d = await admin_('riders/delete', admin.jar, { id: a.id, email: ` ${a.email.toUpperCase()} ` });
+  assert.deepEqual([d.status, d.body], [200, { deleted: a.id }]);
+  assert.deepEqual(await holdings(a.id), GONE);
+  assert.deepEqual(await holdings(b.id), FULL);
+  assert.equal((await api(`/rides/${b.rides[1]}`, { jar: b.jar })).status, 200);
+  assert.equal((await api('/me', { jar: a.jar })).status, 401);
+  assert.equal((await row(a.invite)).used_by, null);
+  assert.equal((await admin_('riders/delete', admin.jar, { id: a.id, email: a.email })).status, 404, 'already gone');
+  const list = (await admin_('riders', admin.jar)).body.riders;
+  assert.ok(!list.some((r) => r.id === a.id) && list.some((r) => r.id === b.id));
+});
+
+test('admin rider endpoints: riders get 403, signed out 401, cross-origin 403; no pausing or deleting an admin, the admin\'s own included', async () => {
+  const admin = await account('admin');
+  const admin2 = await account('admin');
+  const a = await riderWithData();
+  for (const path of ['riders', 'riders/pause', 'riders/resume', 'riders/delete']) {
+    const body = { id: admin.id, email: admin.email };
+    assert.deepEqual(await admin_(path, a.jar, body), { status: 403, body: { error: 'not_admin' } }, `rider ${path}`);
+    assert.deepEqual(await admin_(path, undefined, body), { status: 401, body: { error: 'signed_out' } }, `signed out ${path}`);
+    assert.equal((await admin_(path, admin.jar, body, { origin: 'https://evil.example' })).status, 403, `cross-origin ${path}`);
+    assert.equal((await admin_(path, admin.jar, body, { method: 'GET' })).status, 405, `GET ${path}`);
+  }
+  for (const path of ['riders/pause', 'riders/resume', 'riders/delete']) {
+    assert.deepEqual(await admin_(path, admin.jar, { id: admin.id, email: admin.email }), { status: 409, body: { error: 'self' } }, `own ${path}`);
+    assert.deepEqual(await admin_(path, admin.jar, { id: admin2.id, email: admin2.email }), { status: 409, body: { error: 'admin_account' } }, `admin ${path}`);
+    assert.equal((await admin_(path, admin.jar, { id: 'nobody', email: 'x@example.com' })).status, 404);
+    assert.equal((await admin_(path, admin.jar, {})).status, 400);
+  }
+  assert.equal((await api('/me', { jar: admin.jar })).status, 200, 'the admin is still signed in');
+  assert.deepEqual(await holdings(a.id), FULL, 'the rider was never touched');
+  // a rider who becomes paused can't reach anything, admin endpoints included
+  await w.db.prepare('UPDATE "user" SET "pausedAt" = ?2 WHERE id = ?1').bind(admin2.id, Date.now()).run();
+  assert.equal((await admin_('riders', admin2.jar)).status, 401);
+});
+
+test('app client: coach notes as text (409 retried on the returned text) and delete my account against the Worker', async () => {
+  const a = await account('rider');
+  const s = appClient(a.jar, async (url, init) => {
+    // the coach writes the notes between this client's read and its write, once
+    if (url === '/api/notes' && init.method === 'POST' && !s.raced) { s.raced = true; await api('/notes', { jar: a.jar, body: { version: 1, doc: '# Program\n- coach\n' } }); }
+  });
+  assert.equal(await s.updateText('coach/PROGRAM.md', (t) => `${t}# Program\n`), '# Program\n', 'created from empty text');
+  s.raced = false;
+  assert.equal(await s.updateText('coach/PROGRAM.md', (t) => `${t}- block\n`), '# Program\n- coach\n- block\n');
+  assert.equal((await api('/notes', { jar: a.jar })).body.doc, '# Program\n- coach\n- block\n');
+  assert.deepEqual(await s.deleteAccount(), { ok: true, objects: 0 });
+  await assert.rejects(s.me(), (e) => e.status === 401);
+  assert.deepEqual(await holdings(a.id), GONE);
+  const admin = await account('admin');
+  await assert.rejects(appClient(admin.jar).deleteAccount(), (e) => e.status === 403 && e.body.error === 'admin_account');
+});
+
+test('account delete and the riders list stay well under 50 D1 queries', async (t) => {
+  const a = await riderWithData();
+  const c = countQueries(w.db);
+  const auth = betterAuth(authOptions({ ...TEST_ENV, DB: c.db, RIDES: null }));
+  const env = { ...TEST_ENV, DB: c.db, RIDES: await w.mf.getR2Bucket('RIDES') };
+  const getSession = async (headers) => activeSession(await auth.api.getSession({ headers }));
+  await auth.api.getSession({ headers: new Headers({ cookie: a.jar.header() }) });
+  c.take();
+  const res = await dataApi(new Request(`${BASE}/api/account/delete`, { method: 'POST', headers: { cookie: a.jar.header(), 'content-type': 'application/json', origin: BASE }, body: '{"confirm":"DELETE"}' }), env, { getSession });
+  assert.equal(res.status, 200);
+  const del = c.take();
+  assert.ok(del <= 12, `delete: ${del} queries`);
+  const admin = await account('admin');
+  c.take();
+  const list = await adminApi(new Request(`${BASE}/api/admin/riders`, { method: 'POST', headers: { cookie: admin.jar.header(), 'content-type': 'application/json', origin: BASE }, body: '{}' }), env, { getSession });
+  assert.equal(list.status, 200);
+  const lq = c.take();
+  assert.ok(lq <= 5, `riders list: ${lq} queries`);
+  t.diagnostic(`D1 queries: delete my account ${del}, riders list ${lq}`);
 });
