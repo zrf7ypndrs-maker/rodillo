@@ -95,6 +95,8 @@ button[data-action="pause"][data-armed="1"] { background: var(--warn-bg); border
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
 /* the sign-in page at the root (src/pages.js signInPage) */
 button.primary { display: flex; align-items: center; justify-content: center; gap: 10px; }
+/* the paused page's way out (launch session 6): full width like Continue with Google, but quiet */
+button.ghost-wide { width: 100%; gap: 10px; padding: 14px 22px; font-size: 16px; }
 .g { width: 18px; height: 18px; flex: none; }
 .foot { margin: 18px 6px 0; font-size: 14px; color: var(--muted); }
 .foot a, .card a { color: var(--ink); text-underline-offset: 3px; }

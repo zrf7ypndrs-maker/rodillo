@@ -2496,6 +2496,19 @@ async function accountRun(viewport, label) {
   await press('#set-tabs button[data-stab="sync"]');
   if ((await page.textContent('#set-tabs button[data-stab="sync"]')).trim() !== 'Account') fail('the tab is not called Account');
   await page.waitForSelector('#btn-export', { state: 'visible', timeout: 3000 }).catch(() => fail('no Export my data'));
+  if (!phone) {
+    // the admin's account: no Delete button (the server refuses it), a line that says why
+    await page.evaluate((a) => localStorage.setItem('rodillo.account', a), JSON.stringify({ ...USER, role: 'admin' }));
+    await press('#settings [data-close]');
+    await press('#btn-settings');
+    await page.waitForSelector('#acct-admin-note', { state: 'visible', timeout: 3000 }).catch(() => fail('no admin line'));
+    if (await page.isVisible('#btn-delete-account')) fail('Delete my account shows on the admin account');
+    await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT);
+    await press('#settings [data-close]');
+    await press('#btn-settings');
+    await page.waitForSelector('#btn-delete-account', { state: 'visible', timeout: 3000 }).catch(() => fail('Delete my account gone for a rider'));
+    if (await page.isVisible('#acct-admin-note')) fail('the admin line shows to a rider');
+  }
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), press('#btn-export')]);
   if (dl.suggestedFilename() !== 'rodillo-export-2026-11-25.zip') fail(`export file: ${dl.suggestedFilename()}`);
   const files = await unzipNames(fs.readFileSync(await dl.path()));
@@ -2508,7 +2521,10 @@ async function accountRun(viewport, label) {
   if (!/Training program/.test(files.get(`${dir}/coach-notes.md`).toString())) fail('export: the coach notes the block wrote');
   if (JSON.parse(files.get(`${dir}/plan.json`)).name !== 'FTP builder, 4 weeks') fail('export: the plan');
   if (api.state.calls.some((c) => c.startsWith('POST') && !/plan|notes/.test(c))) fail(`the export wrote something: ${api.state.calls.filter((c) => c.startsWith('POST'))}`);
-  await page.waitForFunction(() => /Saved rodillo-export/.test(document.querySelector('#exp-status').textContent), null, { timeout: 5000 }).catch(() => fail('no "Saved" line'));
+  await page.waitForFunction(() => /Saved rodillo-export-[\d-]+\.zip \(\d+ KB\)/.test(document.querySelector('#exp-status').textContent), null, { timeout: 5000 })
+    .catch(async () => fail(`the "Saved" line: ${await page.textContent('#exp-status')}`));
+  const one = await page.$eval('#btn-export', (b) => { const r = b.getBoundingClientRect(); return Math.round(r.height) <= 44 && getComputedStyle(b).whiteSpace === 'nowrap'; });
+  if (!one) fail('Export my data wraps onto two lines');
   ok(`${label}: Settings > Account > Export my data downloads one zip with the plan, settings, notes, workouts and each ride as JSON and FIT`);
 
   // Delete my account: the admin is refused; a rider types DELETE, then everything goes and the page loads again
@@ -2545,7 +2561,7 @@ const until = async (fn, what, fail, ms = 8000) => { for (const t0 = Date.now();
  * only the logo, invite-only, Continue with Google and the invite line; Google's refusal shown; Continue starts it.
  */
 async function signInPageRun(viewport, label) {
-  const { signInPage, PAGE_HEADERS } = await import('../server/src/pages.js');
+  const { signInPage, pausedPage, PAGE_HEADERS } = await import('../server/src/pages.js');
   const pub = path.join(root, 'server', 'public');
   const phone = label === 'phone';
   const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
@@ -2553,7 +2569,7 @@ async function signInPageRun(viewport, label) {
   let started = null;
   await ctx.route(() => true, (r) => {
     const u = new URL(r.request().url());
-    if (u.pathname === '/') return r.fulfill({ status: 200, headers: PAGE_HEADERS, body: signInPage() });
+    if (u.pathname === '/') return r.fulfill({ status: 200, headers: PAGE_HEADERS, body: u.searchParams.get('error') === 'account_paused' ? pausedPage() : signInPage() });
     if (u.pathname === '/api/auth/sign-in/social') { started = JSON.parse(r.request().postData()); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: 'https://example.com/google' }) }); }
     if (u.host === 'example.com') return r.fulfill({ status: 200, contentType: 'text/html', body: '<title>Google</title>' });
     const file = path.join(pub, u.pathname);
@@ -2574,6 +2590,20 @@ async function signInPageRun(viewport, label) {
   await page.waitForURL('https://example.com/google', { timeout: 3000 }).catch(() => fail('Continue with Google did not go to Google'));
   if (started?.callbackURL !== '/?signin=done' || started?.errorCallbackURL !== '/?signin=failed') fail(`sign-in start: ${JSON.stringify(started)}`);
   ok(`${label}: signed out, the root is only the sign-in page (invite-only, Continue with Google, the invite line); a refusal is explained`);
+
+  // launch session 6: a paused rider back from Google gets the paused page; its way out is another Google account,
+  // and the address loses ?error= so a reload shows the sign-in page (Agustín's live check: no way out before)
+  started = null;
+  await page.goto('https://rodillo.test/?signin=failed&error=account_paused&error_description=This+Rodillo+account+is+paused.', { waitUntil: 'load' });
+  await page.waitForFunction(() => location.search === '', null, { timeout: 3000 }).catch(() => fail(`the paused page keeps its address: ${page.url()}`));
+  const paused = await page.evaluate(() => ({ h: document.querySelector('h1').textContent, btn: document.querySelector('#signin')?.textContent, err: document.querySelector('#signin-error')?.hidden, tall: document.querySelector('#signin')?.getBoundingClientRect().height }));
+  if (paused.h !== 'Your account is paused' || paused.btn !== 'Use another Google account' || paused.err !== true || paused.tall < 44) fail(`paused page: ${JSON.stringify(paused)}`);
+  await page.click('#signin');
+  await page.waitForURL('https://example.com/google', { timeout: 3000 }).catch(() => fail('Use another Google account did not go to Google'));
+  if (started?.callbackURL !== '/?signin=done') fail(`paused page sign-in start: ${JSON.stringify(started)}`);
+  await page.goto('https://rodillo.test/', { waitUntil: 'load' });
+  if (await page.textContent('h1') !== 'Rodillo is invite-only') fail('after the paused page, the root is not the sign-in page');
+  ok(`${label}: the paused page has Use another Google account and a clean address`);
   await ctx.close();
 }
 

@@ -1150,7 +1150,9 @@ test('pause: the open session is refused on its next request, sign-in shows the 
   assert.match(html, /data-page="paused"/);
   assert.match(html, /Your account is paused/);
   assert.match(html, /Contact Agustín/);
-  assert.doesNotMatch(html, /Continue with Google|error/i, 'a plain page, not an error');
+  assert.doesNotMatch(html, /Continue with Google/, 'a plain page, not the sign-in page with an error');
+  assert.match(html, /Use another Google account/, 'a way out to another Google account');
+  assert.match(html, /id="signin-error" role="alert" hidden/, 'no error shown');
   // their data stays while paused; another rider is untouched
   assert.deepEqual({ ...(await holdings(a.id)), sessions: 1 }, FULL);
   assert.deepEqual(await holdings(other.id), FULL);

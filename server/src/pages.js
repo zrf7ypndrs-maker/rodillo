@@ -126,8 +126,10 @@ export function signInPage() {
 }
 
 /**
- * What a paused rider sees after Continue with Google (launch session 6): a plain page, no error, no sign-in button.
- * The admin's Resume lets them sign in again from the root.
+ * What a paused rider sees after Continue with Google (launch session 6): a plain page, not an error. There is no
+ * session to sign out of (pausing ended them all), so the way out is another Google account: the button starts
+ * Continue with Google again (Google asks which account), and /signin.js takes ?error= off the address so a reload
+ * shows the sign-in page. The admin's Resume lets them sign in again from the root.
  */
 export function pausedPage() {
   return `${HEAD('Rodillo')}
@@ -137,9 +139,12 @@ export function pausedPage() {
     <section class="card">
       <h1>Your account is paused</h1>
       <p>Contact Agustín at <a href="mailto:agustin.lagoscharme@gmail.com">agustin.lagoscharme@gmail.com</a>. Your rides and plan are kept.</p>
+      <p class="error" id="signin-error" role="alert" hidden></p>
+      <button class="ghost-wide" id="signin" type="button">${GOOGLE}<span>Use another Google account</span></button>
     </section>
     <p class="foot"><a href="/privacy">Privacy</a></p>
   </main>
+  <script type="module" src="/signin.js"></script>
 </body>
 </html>`;
 }

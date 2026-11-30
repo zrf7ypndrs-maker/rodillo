@@ -1,6 +1,8 @@
 // @ts-check
 // The sign-in page at the root (src/pages.js signInPage): words from signin-view.js, then Continue with Google,
-// back to the root, which serves the app once the session cookie is there.
+// back to the root, which serves the app once the session cookie is there. Also on the paused page (pausedPage,
+// launch session 6): its words stay the Worker's, its button is "Use another Google account", and the address loses
+// ?error=account_paused so a reload shows the sign-in page instead of the paused one.
 import { signInView } from './signin-view.js';
 
 const $ = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
@@ -12,10 +14,12 @@ function showError(text) {
   $('signin-error').hidden = !text;
 }
 
-const v = signInView({ signin: params.get('signin'), error: params.get('error') });
-$('title').textContent = v.title;
-$('body').textContent = v.body;
-showError(v.error);
+if (document.body.dataset.page !== 'paused') {
+  const v = signInView({ signin: params.get('signin'), error: params.get('error') });
+  $('title').textContent = v.title;
+  $('body').textContent = v.body;
+  showError(v.error);
+}
 if (params.has('signin') || params.has('error')) history.replaceState(null, '', '/');
 
 const btn = /** @type {HTMLButtonElement} */ ($('signin'));

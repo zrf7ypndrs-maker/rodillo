@@ -379,11 +379,15 @@ test('activeSession: signed out and paused riders are signed out for every route
   assert.equal(activeSession({ user: { id: 'u', pausedAt: 1764500000000 } }), null);
 });
 
-test('the paused page: plain words, the contact, no sign-in button, no error', () => {
+test('the paused page: plain words, the contact, a way to another Google account, no error shown', () => {
   const html = pausedPage();
   assert.match(html, /<h1>Your account is paused<\/h1>/);
   assert.match(html, /Contact Agustín at <a href="mailto:agustin.lagoscharme@gmail.com">/);
-  assert.doesNotMatch(html, /Continue with Google|<script|error|—/);
+  // the way out (Agustín's live check: stuck on this page): Continue with Google again, picking another account
+  assert.match(html, /<button class="ghost-wide" id="signin" type="button">[\s\S]*Use another Google account<\/span><\/button>/);
+  assert.match(html, /<p class="error" id="signin-error" role="alert" hidden><\/p>/, 'no error shown');
+  assert.match(html, /<script type="module" src="\/signin.js"><\/script>/);
+  assert.doesNotMatch(html, /Continue with Google|\u2014/);
   assert.doesNotMatch(html, /style=/, 'no inline styles (page CSP)');
   const v = signInView({ signin: 'failed', error: 'account_paused' });
   assert.equal(v.title, 'Your account is paused');
