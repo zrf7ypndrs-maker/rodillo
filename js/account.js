@@ -19,6 +19,9 @@ export const EXPORT_PARALLEL = 4;
 /** A typed confirmation: the word, any case, spaces around it ignored. @param {unknown} value @param {string} word */
 export const typedMatches = (value, word) => !!word && String(value ?? '').trim().toLowerCase() === word.trim().toLowerCase();
 
+/** A file size for people: "820 KB" under 1 MB (at least 1 KB), "3.4 MB" from there. @param {number} bytes */
+export const sizeText = (bytes) => (bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
+
 /** The zip's name and its one top folder. @param {string} today a day key */
 export const exportName = (today) => `rodillo-export-${today}`;
 

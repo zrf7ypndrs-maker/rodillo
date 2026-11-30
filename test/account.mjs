@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { zip, crc32, dosTime, deflateRaw } from '../js/zip.js';
-import { typedMatches, exportName, exportReadme, rideEntries, collectExport, exportZip, deleteError, DELETE_WORD } from '../js/account.js';
+import { typedMatches, exportName, exportReadme, rideEntries, collectExport, exportZip, deleteError, sizeText, DELETE_WORD } from '../js/account.js';
 import { ApiSync, NOTES_PATH, PLAN_PATH } from '../js/api-sync.js';
 import { buildRide } from '../js/stats.js';
 import { fakeApi } from './fake-api.mjs';
@@ -95,8 +95,14 @@ ok('zip: stored and deflated entries, UTF-8 names, CRC-32, DOS time; unzip -t ag
   assert.match(deleteError({ status: 401, body: { error: 'signed_out' } }), /Sign in again/);
   assert.match(deleteError({ status: 400, body: { error: 'confirm' } }), /Type DELETE/);
   assert.match(deleteError({ status: 500 }), /try again/);
+  // the export's size: an account with no rides is a few KB, not "0.0 MB" (Agustín's live check)
+  assert.equal(sizeText(0), '1 KB');
+  assert.equal(sizeText(3300), '3 KB');
+  assert.equal(sizeText(1048575), '1024 KB');
+  assert.equal(sizeText(1048576), '1.0 MB');
+  assert.equal(sizeText(3.44 * 1048576), '3.4 MB');
 }
-ok('typedMatches and deleteError');
+ok('typedMatches, deleteError and sizeText');
 
 // ------------------------------------------------------------------ the export
 /** A recorded ride (power, HR, cadence, speed), the way the app saves it. */

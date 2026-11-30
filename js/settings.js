@@ -194,6 +194,10 @@ export function renderAccount(msg = '') {
     if (await leaveData()) renderAccount('Signed out on this browser.');
   };
   $('#acct-data')?.classList.toggle('hidden', r.state !== 'in'); // export and delete need a working session
+  // the server refuses to delete the admin's account (it would leave Rodillo without an admin): say so instead
+  const admin = account()?.role === 'admin';
+  $('#acct-delete')?.classList.toggle('hidden', admin);
+  $('#acct-admin-note')?.classList.toggle('hidden', !admin);
 }
 
 // ------------------------------------------------------------------ Export my data (Settings > Account, launch session 6)
@@ -204,7 +208,7 @@ async function exportData() {
   if (!gh) { tell(`${syncHint()} above first.`, 'Not signed in'); return; }
   btn.disabled = true;
   try {
-    const { collectExport, exportZip, exportName } = await import('./account.js');
+    const { collectExport, exportZip, exportName, sizeText } = await import('./account.js');
     const today = dkey(new Date());
     st.textContent = 'Reading your data...';
     const entries = await collectExport(gh, { settings: app.settings, today, email: account()?.email || '', onProgress: (a, b) => { if (b) st.textContent = `Reading ride ${a} of ${b}...`; } });
@@ -217,7 +221,7 @@ async function exportData() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-    st.textContent = `Saved ${exportName(today)}.zip (${(bytes.length / 1048576).toFixed(1)} MB).`;
+    st.textContent = `Saved ${exportName(today)}.zip (${sizeText(bytes.length)}).`;
   } catch (err) {
     logMsg('sync', `export failed: ${err.message}`);
     st.textContent = '';
