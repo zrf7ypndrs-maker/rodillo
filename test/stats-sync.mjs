@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { bests, normalizedPower, decoupling, buildRide, loadSeries, weekly, tssByZone, powerCurve, ftpEstimate, ftpFromRide, rideIdFor } from '../js/stats.js';
-import { GitHubSync, rideSources, syncedToPrune, deleteScope, deletedElsewhere, DEFAULT_REPO, KEEP_SYNCED_DAYS } from '../js/sync.js';
+import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, accountRow, signInError, KEEP_SYNCED_DAYS } from '../js/sync.js';
+import { ApiSync, PLAN_PATH } from '../js/api-sync.js';
+import { fakeApi } from './fake-api.mjs';
 import { flatten } from '../js/engine/workout.js';
 import fs from 'node:fs';
 
@@ -52,9 +54,9 @@ ok('tempo counts as work');
 }
 ok('synced rides read from the repo; local copies pruned after a few days');
 
-// ---- deleting a ride (Nov 25): here always, rodillo-data when signed in and the ride is or may be there
+// ---- deleting a ride (Nov 25): here always, the account too when signed in and the ride is or may be there
 {
-  const here = 'It will be deleted from this device.', both = 'It will be deleted here and from your synced history in rodillo-data.';
+  const here = 'It will be deleted from this device.', both = 'It will be deleted here and from your synced history in Rodillo.';
   assert.deepEqual(deleteScope({ synced: true, signedIn: true }), { remote: true, text: both });
   assert.deepEqual(deleteScope({ inIndex: true, signedIn: true }), { remote: true, text: both }); // only in the repo (pruned here)
   assert.deepEqual(deleteScope({ pushing: true, signedIn: true }), { remote: true, text: both }); // done page, push in flight
@@ -62,7 +64,7 @@ ok('synced rides read from the repo; local copies pruned after a few days');
   assert.deepEqual(deleteScope({ synced: true, inIndex: true, signedIn: false }), { remote: false, text: here });
   assert.deepEqual(deleteScope({ demo: true, synced: true, inIndex: true, pushing: true, signedIn: true }), { remote: false, text: here });
 }
-ok('delete scope: this device, plus rodillo-data when signed in and the ride is there');
+ok('delete scope: this device, plus the account when signed in and the ride is there');
 
 // ---- rides deleted on another device (Nov 25): this device's synced copy goes once the fresh index lacks it
 {
@@ -70,20 +72,21 @@ ok('delete scope: this device, plus rodillo-data when signed in and the ride is 
   let key = Date.parse('2026-11-25T15:22:00Z');
   const mk = (id, extra = {}) => ({ id: key++, status: 'done', synced: true, demo: false, name: id, summary: { id }, ...extra });
   const list = [
-    mk('gone'), // synced before Nov 25 (no syncedTo / syncedAt), not in the index: goes
-    mk('goneNew', { syncedTo: DEFAULT_REPO, syncedAt: now - 11 * min }), // pushed 11 min ago, not in the index: goes
-    mk('kept'), // still in the index
-    mk('justPushed', { syncedTo: DEFAULT_REPO, syncedAt: now - 2 * min }), // the index may predate the push
+    mk('noOwner'), // no syncedTo (github.io before Nov 25): never dropped, whose it was is unknown
+    mk('goneNew', { syncedTo: 'u-me', syncedAt: now - 11 * min }), // pushed 11 min ago, not in the index: goes
+    mk('kept', { syncedTo: 'u-me', syncedAt: 0 }), // still in the index
+    mk('justPushed', { syncedTo: 'u-me', syncedAt: now - 2 * min }), // the index may predate the push
     mk('unsynced', { synced: false }), // never reached the repo: its own sync will push it
     mk('demo', { demo: true }),
     mk('open', { status: 'inprogress' }),
-    mk('friendRepo', { syncedTo: 'friend/rodillo-data', syncedAt: 0 }), // pushed to another repo
+    mk('otherAccount', { syncedTo: 'u-other', syncedAt: 0 }), // pushed to another account
     { id: 9, status: 'done', synced: true, demo: false, name: 'x' }, // no summary
   ];
   const ids = (xs) => xs.map((k) => list.find((r) => r.id === k).name);
-  assert.deepEqual(ids(deletedElsewhere(list, ['kept'], DEFAULT_REPO, now)), ['gone', 'goneNew']);
-  assert.deepEqual(ids(deletedElsewhere(list, ['kept'], 'friend/rodillo-data', now)), ['friendRepo']); // old ones count as DEFAULT_REPO's
-  assert.deepEqual(deletedElsewhere(list, list.map((r) => r.summary?.id).filter(Boolean), DEFAULT_REPO, now), []);
+  assert.deepEqual(ids(deletedElsewhere(list, ['kept'], 'u-me', now)), ['goneNew']);
+  assert.deepEqual(ids(deletedElsewhere(list, ['kept'], 'u-other', now)), ['otherAccount']);
+  assert.deepEqual(deletedElsewhere(list, ['kept'], '', now), [], 'no account known: nothing goes');
+  assert.deepEqual(deletedElsewhere(list, list.map((r) => r.summary?.id).filter(Boolean), 'u-me', now), []);
 }
 ok('rides deleted on another device leave this one once the fresh index lacks them');
 
@@ -153,62 +156,36 @@ ok(`load series (CTL ${last.ctl}, ATL ${last.atl}, TSB ${last.tsb}), weekly, cur
   ok('weekly TSS split by zone (HR-only rides kept apart)');
 }
 
-// ---- GitHub sync against an in-memory contents API
-function mockGitHub() {
-  const files = {};
-  let shaN = 0;
-  const calls = [];
-  const res = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
-  const fetchImpl = async (url, opts = {}) => {
-    const u = new URL(url);
-    const m = u.pathname.match(/^\/repos\/([^/]+\/[^/]+)(\/contents\/(.+)|\/git\/blobs\/(.+))?$/);
-    calls.push(`${opts.method || 'GET'} ${u.pathname}`);
-    assert.ok(opts.headers.Authorization.startsWith('Bearer '));
-    if (!m[2]) return res(200, { full_name: m[1], permissions: { push: true } });
-    if (m[4]) { const f = Object.values(files).find((x) => x.sha === m[4]); return res(200, { content: f.content }); }
-    const path = m[3];
-    if (!opts.method) return files[path] ? res(200, { sha: files[path].sha, content: files[path].content.length > 1.5e6 ? '' : files[path].content, download_url: 'x' }) : res(404, {});
-    const body = JSON.parse(opts.body);
-    if (files[path] && body.sha !== files[path].sha) return res(409, { message: 'sha mismatch' });
-    if (!files[path] && body.sha) return res(409, { message: 'no such file' });
-    files[path] = { sha: 's' + ++shaN, content: body.content };
-    return res(201, { content: { sha: files[path].sha } });
-  };
-  return { files, calls, fetchImpl };
-}
-const gh = mockGitHub();
-gh.files['index.json'] = { sha: 's0', content: Buffer.from(JSON.stringify({ version: 1, rides: [{ id: '2026-11-01T0900', name: 'old' }] })).toString('base64') };
-const sync = new GitHubSync({ token: 'github_pat_x', fetchImpl: gh.fetchImpl });
+// ---- ride sync against the fake API (test/fake-api.mjs): ride file + index, the same ride twice is one ride
+const api = fakeApi({ rides: [{ id: '2026-11-01T0900', name: 'old' }] });
+const sync = new ApiSync({ fetchImpl: api.fetchImpl });
 await sync.test();
 const idx = await sync.pushRide(ride);
 assert.deepEqual(idx.rides.map((r) => r.id), ['2026-11-01T0900', ride.summary.id]);
-const stored = JSON.parse(Buffer.from(gh.files[`rides/2026/${ride.summary.id}.json`].content, 'base64').toString());
-assert.equal(stored.streams.power.length, samples.length);
-// pushing the same ride again overwrites, no duplicate in index
+assert.equal(api.ride(ride.summary.id).streams.power.length, samples.length);
 const idx2 = await sync.pushRide(ride);
 assert.equal(idx2.rides.length, 2);
 assert.deepEqual((await sync.fetchIndex()).map((r) => r.id), ['2026-11-01T0900', ride.summary.id]);
-ok(`GitHub sync: ride file + index upsert (${gh.calls.length} API calls)`);
+ok(`ride sync: ride file + index, no duplicate (${api.state.calls.length} API calls)`);
 
 // ---- FTP from a single ride + FTP stored in the plan
 {
   assert.deepEqual(ftpFromRide({ tags: ['test'], bests: { 60: 320, 1200: 180 } }).ftp, 240);
   assert.equal(ftpFromRide({ bests: { 60: 400, 1200: 252 } }).ftp, 239);
   assert.equal(ftpFromRide({ bests: { 60: 400 } }), null); // under 20 min, not a test
-  const g = mockGitHub();
-  const put = (path, obj) => { g.files[path] = { sha: 'p' + Math.random(), content: Buffer.from(JSON.stringify(obj)).toString('base64') }; };
-  const read = (path) => JSON.parse(Buffer.from(g.files[path].content, 'base64').toString());
-  put('coach/plan.json', { name: 'Block 1', ftp: 200, days: { '2026-11-11': 'ramp-test' } });
-  const s2 = new GitHubSync({ token: 't', fetchImpl: g.fetchImpl });
+  const g = fakeApi({ docs: { plan: { name: 'Block 1', ftp: 200, days: { '2026-11-11': 'ramp-test' } } } });
+  const s2 = new ApiSync({ fetchImpl: g.fetchImpl });
   await s2.updatePlan((p) => { p.ftp = 240; p.ftpSetAt = '2026-11-11T20:00:00Z'; }, 'FTP');
-  assert.deepEqual(read('coach/plan.json'), { name: 'Block 1', ftp: 240, days: { '2026-11-11': 'ramp-test' }, ftpSetAt: '2026-11-11T20:00:00Z' });
+  assert.deepEqual(g.doc('plan'), { name: 'Block 1', ftp: 240, days: { '2026-11-11': 'ramp-test' }, ftpSetAt: '2026-11-11T20:00:00Z' });
   // another writer (the coach) changes the plan between our read and write: we retry and keep their edit
   let raced = false;
   await s2.updatePlan((p) => {
-    if (!raced) { raced = true; put('coach/plan.json', { ...read('coach/plan.json'), notes: { x: 'coach' } }); }
+    if (!raced) { raced = true; g.write('plan', { ...g.doc('plan'), notes: { x: 'coach' } }); }
     p.ftp = 245;
   }, 'FTP');
-  assert.equal(read('coach/plan.json').ftp, 245); assert.equal(read('coach/plan.json').notes.x, 'coach');
+  assert.equal(g.doc('plan').ftp, 245); assert.equal(g.doc('plan').notes.x, 'coach');
+  assert.equal(g.version('plan'), 4, 'ours, the coach\'s, ours again');
+  await assert.rejects(new ApiSync({ fetchImpl: fakeApi().fetchImpl }).updatePlan(() => {}, PLAN_PATH), /not found/);
   ok('FTP from one ride; plan FTP write survives a concurrent coach edit');
 }
 
@@ -300,38 +277,30 @@ ok(`GitHub sync: ride file + index upsert (${gh.calls.length} API calls)`);
   ok('my workouts: newest change wins across devices, tombstones, parsing, validation');
 }
 
-// ---- discard a synced ride: file + index entry in one commit, retried on a race
+// ---- discard a synced ride: one delete removes file and index entry; already gone is fine
 {
-  const calls = [], trees = [];
-  let head = 'c0', races = 1;
-  const index = { version: 1, rides: [{ id: '2026-11-04T1832' }, { id: '2026-11-12T1741' }] };
-  const res = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
-  const fileThere = { v: true };
-  const fetchImpl = async (url, opts = {}) => {
-    const p = new URL(url).pathname.replace('/repos/o/r', '');
-    calls.push(`${opts.method || 'GET'} ${p}`);
-    if (p === '/git/ref/heads/main') return res(200, { object: { sha: head } });
-    if (p.startsWith('/git/commits/')) return res(200, { tree: { sha: 't-' + head } });
-    if (p === '/contents/index.json') return res(200, { sha: 'i', content: Buffer.from(JSON.stringify(index)).toString('base64') });
-    if (p === '/contents/rides/2026/2026-11-12T1741.json') return fileThere.v ? res(200, { sha: 'f', content: '' }) : res(404, {});
-    if (p === '/git/trees') { trees.push(JSON.parse(opts.body)); return res(201, { sha: 'tree' + trees.length }); }
-    if (p === '/git/commits') return res(201, { sha: 'new' });
-    if (p === '/git/refs/heads/main') { if (races-- > 0) { head = 'c1'; return res(422, {}); } return res(200, {}); }
-    return res(404, {});
-  };
-  const g = new GitHubSync({ token: 't', repo: 'o/r', fetchImpl });
-  const out = await g.deleteRide('2026-11-12T1741');
+  const g = fakeApi({ rides: [{ id: '2026-11-04T1832' }, { id: '2026-11-12T1741' }] });
+  const s3 = new ApiSync({ fetchImpl: g.fetchImpl });
+  const out = await s3.deleteRide('2026-11-12T1741');
   assert.deepEqual(out.rides.map((r) => r.id), ['2026-11-04T1832']);
-  const last = trees.at(-1);
-  assert.equal(last.base_tree, 't-c1');
-  assert.deepEqual(last.tree.find((e) => e.path.startsWith('rides/')), { path: 'rides/2026/2026-11-12T1741.json', mode: '100644', type: 'blob', sha: null });
-  assert.ok(last.tree.some((e) => e.path === 'index.json'));
-  // already gone: no commit
-  fileThere.v = false; index.rides = index.rides.filter((r) => r.id !== '2026-11-12T1741');
-  const n0 = trees.length;
-  await g.deleteRide('2026-11-12T1741');
-  assert.equal(trees.length, n0);
-  ok('discard: ride file and index entry removed in one commit');
+  assert.equal(g.ride('2026-11-12T1741'), null);
+  assert.deepEqual((await s3.deleteRide('2026-11-12T1741')).rides.map((r) => r.id), ['2026-11-04T1832']);
+  assert.deepEqual(g.state.calls.filter((c) => c.startsWith('POST')), ['POST /api/rides/delete', 'POST /api/rides/delete']);
+  ok('discard: one delete call removes the ride and its index entry');
+}
+
+// ---- the account on this browser (launch session 4): who changed, and what the Sync row says
+{
+  assert.equal(accountChange(null, { id: 'a' }), 'new');
+  assert.equal(accountChange({ id: 'a', expired: true }, { id: 'a' }), 'same');
+  assert.equal(accountChange({ id: 'a' }, { id: 'b' }), 'other');
+  assert.deepEqual(accountRow(null), { state: 'out', who: '', button: 'Continue with Google', note: 'Rodillo is invite-only: new riders join with the link in their invite.' });
+  assert.deepEqual(accountRow({ id: 'a', email: 'x@y.z' }), { state: 'in', who: 'x@y.z', button: 'Sign out', note: '' });
+  const ended = accountRow({ id: 'a', email: 'x@y.z', expired: true });
+  assert.equal(ended.state, 'ended'); assert.equal(ended.button, 'Sign in again'); assert.match(ended.note, /kept until you sign in/);
+  assert.match(signInError('invite_missing'), /invite-only/);
+  assert.match(signInError('access_denied'), /didn't finish \(access_denied\)/);
+  ok('account: new, same (an ended session back), other; the Sync row in, ended, out; sign-in errors');
 }
 
 console.log(`\n${n} stats/sync tests passed`);

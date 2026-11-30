@@ -274,7 +274,6 @@ export function renderHero() {
   const src = !syncClient()
     ? `<p class="plan-src">Signed out: your plan and history are private. ${syncHint()} in <a href="#" data-open-settings="sync">Settings</a> to see them.</p>`
     : !app.plan ? ''
-    : app.coachNoRepo ? `<p class="plan-src">Can't reach your data repo <b>${esc(app.coachNoRepo)}</b>. Create it on GitHub (private) and install the Rodillo GitHub App on it, then reload. Another repo name goes in <a href="#" data-open-settings="sync">Settings</a>.</p>`
     : app.coachError ? `<p class="plan-src">Couldn't load the coach plan (${esc(app.coachError.slice(0, 80))}). Showing the last saved copy. Check sync in <a href="#" data-open-settings="sync">Settings</a>.</p>` : '';
   const free = (primary) => `<button class="${primary ? 'primary' : 'ghost'} hero-free" id="btn-free"><span class="hs-label">${primary ? 'Start free ride' : 'Free ride'}</span>${BIKE_ICO}</button>`;
   let body;
@@ -457,7 +456,7 @@ export async function trainingRows() {
   const remote = ls.get('remoteIndex', []);
   let local = [];
   try { local = (await rides.list()).filter((r) => r.status === 'done' || r.status === 'inprogress'); } catch { /* no idb */ }
-  const gone = new Set(ls.get('pendingDeletes', [])); // deleted here, rodillo-data not told yet
+  const gone = new Set(ls.get('pendingDeletes', [])); // deleted here, the server not told yet
   const rows = new Map();
   for (const r of remote) if (!gone.has(r.id)) rows.set(r.id, { summary: r, synced: true });
   for (const l of local) {

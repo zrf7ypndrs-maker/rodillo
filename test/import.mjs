@@ -5,7 +5,8 @@ import zlib from 'node:zlib';
 import { encodeActivity } from '../js/fit.js';
 import { createRequire } from 'node:module';
 import { scanFiles, buildImport, parseXmlActivity, parseFit, toSamples, hrTss, zipEntries } from '../js/importer.js';
-import { GitHubSync } from '../js/sync.js';
+import { ApiSync } from '../js/api-sync.js';
+import { fakeApi } from './fake-api.mjs';
 import { rideIdFor } from '../js/stats.js';
 
 const { Decoder, Stream } = createRequire(import.meta.url)('@garmin/fitsdk');
@@ -133,35 +134,16 @@ await test('loose files and TCX', async () => {
   assert.equal(s[1].power, 210);
 });
 
-await test('pushRides: one commit with all rides and the merged index, retried on a race', async () => {
-  const calls = [];
-  let head = 'c0', races = 1;
-  const trees = [];
-  const index = { version: 1, rides: [{ id: '2026-11-08T1115', start: '2026-11-08T17:15:06Z', durSec: 148 }] };
-  const res = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
-  const fetchImpl = async (url, opts = {}) => {
-    const p = new URL(url).pathname.replace('/repos/o/r', '');
-    calls.push(`${opts.method || 'GET'} ${p}`);
-    if (p === '/git/ref/heads/main') return res(200, { object: { sha: head } });
-    if (p.startsWith('/git/commits/')) return res(200, { tree: { sha: 't-' + head } });
-    if (p === '/contents/index.json') return res(200, { sha: 'i', content: Buffer.from(JSON.stringify(index)).toString('base64') });
-    if (p === '/git/trees') { const b = JSON.parse(opts.body); trees.push(b); return res(201, { sha: 'tree' + trees.length }); }
-    if (p === '/git/commits') return res(201, { sha: 'new' });
-    if (p === '/git/refs/heads/main') { if (races-- > 0) { head = 'c1'; return res(422, { message: 'Update is not a fast forward' }); } return res(200, {}); }
-    return res(404, {});
-  };
-  const gh = new GitHubSync({ token: 't', repo: 'o/r', fetchImpl });
+await test('pushRides: the import lands next to the rides already there, sorted, progress to the end', async () => {
+  const api = fakeApi({ rides: [{ id: '2026-11-08T1115', start: '2026-11-08T17:15:06Z', durSec: 148 }] });
+  const sync = new ApiSync({ fetchImpl: api.fetchImpl });
   const prog = [];
-  const out = await gh.pushRides(built.docs, 'Import 2 rides', (a, b) => prog.push(`${a}/${b}`));
+  const out = await sync.pushRides(built.docs, 'Import 2 rides', (a, b) => prog.push(`${a}/${b}`));
   assert.equal(out.rides.length, 3);
   assert.deepEqual(out.rides.map((r) => r.id), [...out.rides.map((r) => r.id)].sort());
-  const last = trees.at(-1);
-  assert.equal(last.base_tree, 't-c1'); // rebuilt on the new head after the race
-  const paths = trees.slice(trees.length / 2).flatMap((t) => t.tree.map((x) => x.path));
-  assert.ok(paths.includes('index.json'));
-  assert.equal(paths.filter((x) => x.startsWith('rides/')).length, 2);
-  assert.equal(calls.filter((c) => c === 'PATCH /git/refs/heads/main').length, 2);
+  for (const d of built.docs) assert.deepEqual(api.ride(d.summary.id).summary, d.summary, 'stored as built');
   assert.equal(prog.at(-1), '2/2');
+  assert.deepEqual(api.state.calls, ['GET /api/me', 'POST /api/rides/save 2'], 'limits, then one save for two small rides');
 });
 
 // ---------------------------------------------------------------- parseFit edge cases

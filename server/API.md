@@ -1,10 +1,11 @@
-# rodillo-api: the data API (launch session 3)
+# rodillo-api: the data API (launch sessions 3 and 4)
 
-Part 1 is what the app reads and writes in rodillo-data today, taken from the code on `launch` (c28bf1f). Part 2 is
-the API that replaces it, one endpoint per `GitHubSync` method, so session 4 can write `js/api-sync.js` with the
-same interface and swap it in for `js/sync.js`.
+Part 1 is what the app read and wrote in rodillo-data before the switch, taken from the code on `launch` (c28bf1f);
+the github.io app on `main` still works this way until the cutover. Part 2 is the API that replaces it, one endpoint
+per `GitHubSync` method. Since session 4 the app on `launch` goes through `js/api-sync.js` (`ApiSync`, the same
+interface) and nothing in it calls GitHub.
 
-## Part 1: what the app does with rodillo-data today
+## Part 1: what the app did with rodillo-data (github.io, before session 4)
 
 All access goes through `GitHubSync` (js/sync.js), built by `syncClient()` in js/app.js (GitHub sign-in token, or a
 pasted fine-grained token). Signed out, `syncClient()` is null and nothing personal is read or drawn
@@ -82,7 +83,7 @@ sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-
 - **Free plan, CPU**: measured in test/worker.mjs (Batches, below).
 - Errors are `{ error: '<code>' }` plus fields named below. Codes: `signed_out` 401, `cross_origin` 403,
   `not_found` 404, `get_only` / `post_only` 405, `stale` 409, `too_large` 413, `json_only` 415,
-  `bad_request` / `bad_ride` / `bad_doc` 400, `not_configured` 503.
+  `bad_request` / `bad_ride` / `bad_doc` / `bad_photo` 400, `not_configured` 503.
 
 ### Endpoints
 
@@ -98,8 +99,19 @@ sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-
 | `GET` / `POST /api/workouts` | same | coach/workouts.json: `{ version: 1, workouts: Workout[] }` |
 | `GET` / `POST /api/mine` | same | workouts/mine.json: `{ version: 1, workouts: [], deleted: {} }` |
 | `GET` / `POST /api/notes` | same, `doc` is a string | the coach's notes as plain text (today's coach/PROGRAM.md) |
+| `GET /api/garage/<model>` | | a bike photo, `image/webp` bytes, `cache-control: private, no-store`; 404 when this rider has none |
+| `POST /api/garage/<model>` | `{ image }`: the WebP file, base64 (at most `limits.photoBytes` bytes) | `{ ok: true, bytes }` |
 
-`limits` (also in the 413 answers): `{ rideBytes, batchBytes, batchRides, deleteIds, docBytes, notesBytes }`.
+`limits` (also in the 413 answers): `{ rideBytes, batchBytes, batchRides, deleteIds, docBytes, notesBytes, photoBytes }`.
+
+### Bike photos (session 4)
+- R2 `<user id>/garage/<model>.webp`, one per bike model (`<model>` is a `BIKE_MODELS` id from js/engine/garage.js,
+  lowercase letters, digits and `-`, up to 64; anything else is 404). Same rules as the rest: signed in or 401,
+  another rider's photo 404, writes same-origin JSON POSTs, the body capped before parsing.
+- A write must be a WebP file (`RIFF....WEBP`, else 400 `bad_photo`) of at most `photoBytes` (256 KB; Agustín's are
+  70 to 86 KB), else 413. Decoding the biggest takes about 2 ms of CPU (test/worker.mjs: 1.75 ms, cold 6.3). A write replaces the photo.
+- The app only reads them (the Garage tiles and details). Nothing in the app uploads one yet: Agustín's two come over
+  with session 7's import, through this POST.
 
 ### Rides
 - **Saving is idempotent by ride id**: one row per (rider, ride id) in D1 (`INSERT ... ON CONFLICT DO UPDATE`), one
@@ -162,7 +174,7 @@ alone (376 KB) 3.9 ms. The rest of a save is waiting on R2 and D1, which isn't C
 | `deleteRide(id)` | `POST /api/rides/delete` `{ ids: [id] }` | returns the index |
 | `fetchIndex()` | `GET /api/rides` | `.rides` |
 | `api('')` (starterPlan's "repo reachable?") | not needed | the plan slot always exists; `putJson` with version 0 creates it |
-| `api('/contents/garage/<model>.webp')` | not in this API | bike photos: see Open below |
+| `api('/contents/garage/<model>.webp')` | `GET /api/garage/<model>` | `photo(model)`: a data URL, or null on 404; `putPhoto(model, bytes)` for the import |
 | commit messages (`msg`) | ignored | no history in D1; the coach logs plan changes in the notes, as today in PROGRAM.md |
 
 Path to endpoint: `coach/plan.json` plan, `coach/workouts.json` workouts, `workouts/mine.json` mine,
@@ -174,13 +186,12 @@ Path to endpoint: `coach/plan.json` plan, `coach/workouts.json` workouts, `worko
   one SELECT and is sent without parsing; `r2_key`, `bytes`, `saved_at`.
 - D1 `docs`: primary key (user_id, name), name one of plan, workouts, mine, notes; `body` JSON text; `version`.
 - R2 `rodillo-rides`: `<user id>/rides/<id>.json`, the ride file with the server's summary.
+- R2 `rodillo-rides`: `<user id>/garage/<model>.webp`, the rider's bike photos (session 4).
 - 0005 replaces 0003's empty first-draft tables: ride ids are only unique per rider (two riders can start a ride
   in the same minute), so the key is (user_id, id); one rides row per ride means one write per save; settings live in
   the plan, so a separate settings table would split one version in two.
 
 ### Open (not in this session)
-- Bike photos (`garage/<model>.webp`): Agustín's only; for session 7's import, R2 `<user id>/garage/<model>.webp`
-  plus `GET /api/garage/<model>` would cover the one read the app makes.
 - The coach's DAILY.md (how the morning run works) is instructions for Claude, not rider data: it stays in the repo.
 - The index is the whole history in one answer (about 1 KB per ride, 300 KB at 300 rides). A `since` filter can come
   later if it grows.

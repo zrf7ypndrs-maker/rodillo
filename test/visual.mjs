@@ -14,7 +14,7 @@ import zlib from 'node:zlib';
 import { chromium } from 'playwright-core';
 import { buildRide } from '../js/stats.js';
 import { flatten } from '../js/engine/workout.js';
-import { DEFAULT_REPO } from '../js/sync.js';
+import { fakeApi, USER } from './fake-api.mjs';
 
 const root = path.resolve(new URL('..', import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -78,33 +78,35 @@ function rideDoc() {
   doc.summary.id = VO2.id;
   return doc;
 }
-const GH = { 'index.json': { rides: [VO2, ...OLDER] }, 'workouts/mine.json': MINE, [`rides/2026/${VO2.id}.json`]: rideDoc() };
+const INDEX = [VO2, ...OLDER];
+const VO2_DOC = rideDoc();
+// signed in: the account the app keeps once /api/me has answered (js/api-sync.js, launch session 4)
+const ACCOUNT = JSON.stringify({ ...USER, role: 'rider' });
 
-// before any page script: theme, sign-in, the cached copies of rodillo-data (so the first draw has them), and a
+// before any page script: theme, sign-in, the cached copy of the ride index (so the first draw has it), and a
 // seeded Math.random (mulberry32) so the demo trainer's noise and the launch puffs are the same every run
-function seed([theme, gh, signedOut]) {
+function seed([theme, index, account]) {
   let a = 0x5eed;
   Math.random = () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   if (sessionStorage.getItem('visual.seeded')) return; // once per context: the app's own writes stand after that
   sessionStorage.setItem('visual.seeded', '1');
   localStorage.setItem('rodillo.theme', JSON.stringify(theme));
-  if (signedOut) return;
-  localStorage.setItem('rodillo.sync', JSON.stringify({ token: 'visual-token' }));
-  localStorage.setItem('rodillo.remoteIndex', JSON.stringify(gh['index.json'].rides));
+  if (!account) return;
+  localStorage.setItem('rodillo.account', account);
+  localStorage.setItem('rodillo.remoteIndex', JSON.stringify(index));
 }
 
-async function context(look, { index = GH['index.json'].rides, clock = 'fixed', at = NOW, signedOut = false } = {}) {
+async function context(look, { index = INDEX, clock = 'fixed', at = NOW, signedOut = false } = {}) {
   const phone = look.w === 390;
   const ctx = await browser.newContext({ viewport: { width: look.w, height: phone ? 844 : 800 }, deviceScaleFactor: phone ? 2 : 1, hasTouch: phone, isMobile: phone, timezoneId: 'America/Chicago', locale: 'en-US' });
-  const gh = { ...GH, 'index.json': { rides: index } };
+  // the Rodillo API (test/fake-api.mjs): the plan is the same as the public sample above, so signed-in scenes draw the
+  // same week; the VO2 ride's file is the one recorded below (its index entry stays the hand-made summary)
+  const api = fakeApi({ docs: { plan: PLAN, mine: MINE }, rides: index, signedIn: !signedOut });
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
   await ctx.route((url) => url.pathname.endsWith('/plans/current.json'), (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PLAN) }));
-  await ctx.route((url) => url.href.startsWith(`https://api.github.com/repos/${DEFAULT_REPO}/contents/`), (r) => {
-    const f = gh[decodeURIComponent(new URL(r.request().url()).pathname.split('/contents/')[1])];
-    return f === undefined ? r.fulfill({ status: 404, body: '' })
-      : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: 'visual', content: Buffer.from(JSON.stringify(f)).toString('base64') }) });
-  });
-  await ctx.addInitScript(seed, [look.theme, gh, signedOut]);
+  await api.route(ctx);
+  await ctx.route((url) => url.pathname === `/api/rides/${VO2.id}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(VO2_DOC) }));
+  await ctx.addInitScript(seed, [look.theme, index, signedOut ? '' : ACCOUNT]);
   if (clock === 'paused') await ctx.clock.install({ time: at });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${look.w} ${look.theme}: ${e.message}`));
@@ -188,7 +190,7 @@ async function homeScenes(look) {
   await shot(page, 'home-calendar', look, { full: true });
   await tab(page, 'training');
   await shot(page, 'home-training', look, { full: true });
-  // a row opens the ride page (the synced document from rodillo-data)
+  // a row opens the ride page (the synced document from the account)
   if (want('ridepage')) {
     await page.click(look.phone ? `#ride-table .rl[data-ride="${VO2.id}"] .rl-name` : `#ride-table tr[data-ride="${VO2.id}"] td`);
     await page.waitForSelector('#rd .rd-nav', { timeout: 5000 });

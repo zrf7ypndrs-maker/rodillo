@@ -190,8 +190,8 @@ function weightText(b) {
   const travel = t.fam === 'mtb' ? `, ${s.front || 'rigid'}${s.front ? ' mm' : ''} / ${s.rear || 'hardtail'}${s.rear ? ' mm' : ''}` : '';
   return `${b.bikeKg.toFixed(1)} kg, estimated: ${MATERIALS[s.material].name.toLowerCase()} ${t.name.toLowerCase()}${travel}, ${BUILDS[s.build].name.split(' (')[0].toLowerCase()} build`;
 }
-// Built-in bikes show Agustín's photos (cutouts, rodillo-data garage/<model>.webp). They live in the private repo
-// so Canyon's photos stay off the public site: loaded with the sign-in, cached on the device, drawings meanwhile.
+// Built-in bikes show the rider's own photos (cutouts, GET /api/garage/<model>, R2 <user id>/garage/<model>.webp): private,
+// so Canyon's photos stay off the public site. Loaded signed in, cached on the device; none = name and gearing only.
 const garPhotos = ls.get('garagePhotos', {});
 const photoLoading = new Set();
 function bikePhoto(model) {
@@ -207,9 +207,9 @@ async function loadBikePhoto(model) {
   if (!gh || photoLoading.has(model)) return;
   photoLoading.add(model);
   try {
-    const r = await gh.api(`/contents/garage/${model}.webp?ref=${gh.branch}`);
-    if (!r?.content) return;
-    garPhotos[model] = `data:image/webp;base64,${r.content.replace(/\s/g, '')}`;
+    const url = await gh.photo(model);
+    if (!url || !syncClient()) return; // none for this rider, or signed out while it loaded
+    garPhotos[model] = url;
     try { ls.set('garagePhotos', garPhotos); } catch { /* storage full: keep it for this visit */ }
     if (!$('#garage').classList.contains('hidden') && garTab === 'bikes' && garView.mode !== 'custom') renderGarage(garView);
   } catch (e) { logMsg('app', `bike photo ${model}: ${e.message}`); }

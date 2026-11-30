@@ -1,5 +1,5 @@
 // The Worker end to end, on the real bundle in workerd (test/harness.mjs): local D1 and R2, fake Google. The invite
-// gate (session 1), admin (session 2), the data API (session 3), bike photos (session 4).
+// gate (session 1), admin (session 2), the data API (session 3), bike photos and the app's API client (session 4).
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { betterAuth } from 'better-auth';
@@ -11,6 +11,7 @@ import { LIMITS } from '../src/limits.js';
 import { prepareRides } from '../src/summary.js';
 import { schemaDrift } from '../tools/auth-schema.mjs';
 import { buildRide } from '../../js/stats.js';
+import { ApiSync, PLAN_PATH, MINE_PATH } from '../../js/api-sync.js';
 
 /** @type {Awaited<ReturnType<typeof startWorker>>} */
 let w;
@@ -737,6 +738,114 @@ test('bike photos: a rider stores and reads their own, another rider gets 404, W
   assert.equal((await api(`/garage/${model}`, { jar: a.jar, body: { image: b64(img) }, origin: 'https://evil.example' })).status, 403, 'same-origin writes only');
   assert.equal((await api(`/garage/${model}`, { jar: a.jar, body: { image: b64(img) }, headers: { 'content-type': 'text/plain' } })).status, 415);
   assert.equal((await api(`/garage/${model}`, { jar: a.jar, method: 'DELETE' })).status, 405);
+});
+
+// ------------------------------------------------------------------ js/api-sync.js against the real Worker (session 4)
+
+/** The app's API client, calling this Worker the way the browser does (same origin, the session cookie). */
+function appClient(jar, hook = async () => {}) {
+  let signedOut = 0;
+  const s = new ApiSync({
+    fetchImpl: async (url, init = {}) => {
+      await hook(url, init);
+      return w.request(url, { ...init, jar, headers: { ...(init.headers || {}), origin: BASE } });
+    },
+    onSignedOut: () => signedOut++,
+  });
+  return Object.assign(s, { signedOutCount: () => signedOut });
+}
+
+test('app client: plan read-modify-write keeps a write that landed in between (409 retried on the returned doc)', async () => {
+  const a = await account('rider');
+  const s = appClient(a.jar);
+  assert.equal(await s.getJson(PLAN_PATH), null, 'no plan yet');
+  await s.putJson(PLAN_PATH, { name: 'My plan', ftp: 200, days: {} }, 'start', 0);
+  await assert.rejects(s.putJson(PLAN_PATH, { name: 'second create' }, 'start', 0), (e) => e.status === 409 && e.body.doc.name === 'My plan');
+  let coach = true, gets = 0;
+  const s2 = appClient(a.jar, async (url, init) => {
+    if (url === '/api/plan' && init.method === 'GET') gets++;
+    if (url === '/api/plan' && init.method === 'POST' && coach) { // the coach writes between our read and our write
+      coach = false;
+      const cur = (await api('/plan', { jar: a.jar })).body;
+      assert.equal((await api('/plan', { jar: a.jar, body: { version: cur.version, doc: { ...cur.doc, days: { '2026-12-01': 'z2-60' } } } })).status, 200);
+    }
+  });
+  const plan = await s2.updatePlan((p) => { p.settings = { ...p.settings, cda: 0.3 }; p.settingsSetAt = { cda: '2026-11-29T20:00:00Z' }; }, 'settings');
+  assert.equal(plan.settings.cda, 0.3);
+  const now = (await api('/plan', { jar: a.jar })).body;
+  assert.deepEqual([now.version, now.doc.days, now.doc.settings.cda], [3, { '2026-12-01': 'z2-60' }, 0.3], 'both edits, version 3');
+  assert.equal(gets, 1, 'the retry used the doc the 409 returned');
+  const mine = await s.updateJson(MINE_PATH, (d) => { d.workouts.push({ id: 'mine-x', name: 'X' }); }, 'mine', () => ({ version: 1, workouts: [], deleted: {} }));
+  assert.equal(mine.workouts.length, 1);
+  assert.equal((await api('/mine', { jar: a.jar })).body.doc.workouts[0].id, 'mine-x');
+});
+
+test('app client: an import goes in saves within the limits; stale bigger limits get 413 and are packed again', async () => {
+  const a = await account('rider');
+  const s = appClient(a.jar);
+  const docs = Array.from({ length: 5 }, (_, i) => makeRide({ start: `2026-09-${String(i + 1).padStart(2, '0')}T18:00:00Z`, seed: i + 20 }));
+  const seen = [];
+  const index = await s.pushRides(docs, 'import', (x, y) => seen.push(`${x}/${y}`));
+  assert.deepEqual(index.rides.map((r) => r.id), docs.map((d) => d.summary.id));
+  assert.deepEqual(seen, ['2/5', '4/5', '5/5'], 'about 92 KB a ride: two per 256 KB save');
+  assert.equal(index.rides[0].np, docs[0].summary.np, "the server's summary, the same numbers");
+
+  // a client that still has bigger limits than the server's: the first save is refused whole, the rest fits
+  const b = await account('rider');
+  const stale = appClient(b.jar);
+  stale.takeLimits({ ...LIMITS, batchBytes: 4 * 1024 * 1024, batchRides: 10 });
+  const idx = await stale.pushRides(docs, 'import');
+  assert.equal(idx.rides.length, 5);
+  assert.deepEqual(stale.limits, { ...LIMITS }, 'the limits from the 413 answer');
+  assert.equal((await rideRows(b.id)).length, 5);
+
+  // one ride, saved twice from two devices: one ride; then deleted; 404 reads as null
+  const again = await appClient(a.jar).pushRide(docs[0]);
+  assert.equal(again.rides.length, 5);
+  assert.equal((await s.getJson(`rides/2026/${docs[0].summary.id}.json`)).json.summary.id, docs[0].summary.id);
+  assert.deepEqual((await s.deleteRide(docs[0].summary.id)).rides.length, 4);
+  assert.equal(await s.getJson(`rides/2026/${docs[0].summary.id}.json`), null);
+  assert.equal(await appClient(b.jar).getJson(`rides/2026/${docs[1].summary.id}.json`).then((r) => r.json.summary.id), docs[1].summary.id);
+  assert.deepEqual((await s.fetchIndex()).length, 4);
+});
+
+test("app client: Continue with Google from the app comes back to ?signin=done, or ?signin=failed&error=invite_... without an invite", async () => {
+  /** startSignIn() in js/app.js: signInUrl() with the app's page, then Google, then where the Worker sends the rider */
+  const roundTrip = async (profile) => {
+    const jar = new Jar(), ip = ipOf();
+    const s = new ApiSync({ fetchImpl: (url, init = {}) => w.request(url, { ...init, jar, ip, headers: { ...(init.headers || {}), origin: BASE } }) });
+    const url = new URL(await s.signInUrl('/?signin=done', '/?signin=failed'));
+    assert.equal(url.origin, 'https://accounts.google.com');
+    return { ...(await w.finishGoogle({ url, jar, ip, profile })), jar };
+  };
+  // an existing rider (signed in once through an invite): back on the app, signed in
+  const inv = await invite(), p = person();
+  assert.equal((await w.signIn({ code: inv.code, profile: p, ip: ipOf() })).error, null);
+  const back = await roundTrip(p);
+  assert.equal(back.location.pathname + back.location.search, '/?signin=done');
+  assert.equal((await api('/me', { jar: back.jar })).body.user.email, p.email);
+  // a Google account with no Rodillo account and no invite: refused, back on the app with the reason (signInError())
+  const stranger = person();
+  const no = await roundTrip(stranger);
+  assert.equal(no.location.pathname, '/');
+  assert.equal(no.location.searchParams.get('signin'), 'failed');
+  assert.match(no.error || '', /^invite_/);
+  assert.equal((await api('/me', { jar: no.jar })).status, 401);
+  assert.deepEqual(await users(stranger.email), []);
+});
+
+test('app client: bike photos round trip; sign-out ends the session and the next call is a 401', async () => {
+  const a = await account('rider');
+  const s = appClient(a.jar);
+  assert.equal(await s.photo('canyon-aeroad-cf-slx-7-di2'), null);
+  const img = webp(4096, 3);
+  await s.putPhoto('canyon-aeroad-cf-slx-7-di2', img);
+  assert.equal(await s.photo('canyon-aeroad-cf-slx-7-di2'), `data:image/webp;base64,${b64(img)}`);
+  assert.equal((await s.me()).user.id, a.id);
+  await s.signOut();
+  await assert.rejects(s.getJson(PLAN_PATH), (e) => e.status === 401);
+  assert.equal(s.signedOutCount(), 1);
+  await s.signOut(); // already signed out: fine
 });
 
 /** Median CPU milliseconds of fn over runs (after warming up), and the first, cold run. */

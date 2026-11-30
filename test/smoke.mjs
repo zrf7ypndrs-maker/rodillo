@@ -14,7 +14,7 @@ import { flatten, mainSet, totalDuration, track, trackDist, trackClimbed, ftpWat
 import { withDetail, defaultDetail, detailLabel, DETAIL_MIN, DETAIL_MAX } from '../js/engine/climb.js';
 import { fmtTime } from '../js/ridepage.js';
 import { DEFAULT_SETTINGS } from '../js/engine/session.js';
-import { DEFAULT_REPO } from '../js/sync.js';
+import { USER, LIMITS, fakeApi } from './fake-api.mjs';
 import { stepKind } from '../js/countdown.js';
 
 const root = path.resolve(new URL('..', import.meta.url).pathname);
@@ -61,7 +61,7 @@ const SS = byName('Sweet spot 3 x 12'), CLIMB = LIB.find((w) => w.id === 'climb-
 const climbSegs = (lv) => { const c = withDetail(CLIMB, lv); return flatten({ ...c, steps: c.steps.slice(c.profile.lead.length) }); };
 const climbText = (lv) => `${detailLabel(CLIMB.profile, lv)} · ${climbSegs(lv).length} steps`;
 
-// Workouts built in the app (rodillo-data workouts/mine.json), served to a signed-in desktop by the mocked GitHub API
+// Workouts built in the app (the account's mine doc), served to a signed-in desktop by the mocked Rodillo API
 const MINE = { version: 1, deleted: {}, workouts: [
   { id: 'mine-smoke-older', name: 'Smoke older tempo', description: 'Built by the smoke test.', tags: [], updatedAt: '2026-11-01T10:00:00Z', steps: [{ dur: 300, power: 0.5 }, { dur: 600, power: 0.88 }, { dur: 300, power: 0.5 }] },
   { id: 'mine-smoke-newer', name: 'Smoke newer hills', description: 'Slope, built by the smoke test.', tags: [], updatedAt: '2026-11-10T10:00:00Z', steps: [{ dur: 300, grade: 0 }, { dur: 600, grade: 5 }] },
@@ -87,16 +87,58 @@ const played = async (page, want, what) => {
 const shownNow = (page, sel) => page.$eval(sel, (el) => !el.closest('.hidden') && el.getBoundingClientRect().height > 0);
 const kindsShown = (page) => page.evaluate(() => ['erg', 'slope', 'mine'].filter((k) => !document.querySelector(`#kind-${k}`).classList.contains('hidden')).join());
 const lsGet = (page, k) => page.evaluate((key) => JSON.parse(localStorage.getItem(`rodillo.${key}`) ?? 'null'), k);
-// Signed in with a pasted token; the GitHub contents API answers from `files` (path -> JSON, change it to change the
-// answers), every other GitHub call gets 404. Register after the catch-all 404 route (the newest route wins).
-const TOKEN = JSON.stringify({ token: 'smoke-token' });
-async function mockGitHub(ctx, files) {
-  await ctx.route((url) => url.href.startsWith(`https://api.github.com/repos/${DEFAULT_REPO}/contents/`), (r) => {
-    const f = files[decodeURIComponent(new URL(r.request().url()).pathname.split('/contents/')[1])];
-    return f === undefined ? r.fulfill({ status: 404, body: '' })
-      : r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: 'smoke', content: Buffer.from(JSON.stringify(f)).toString('base64') }) });
+// Signed in on the Rodillo API (js/api-sync.js, server/API.md), answered from `files`: rodillo-data paths -> JSON
+// ('index.json', 'rides/YYYY/<id>.json', 'coach/plan.json', 'workouts/mine.json'; change it to change the answers, and
+// the app's writes land in it). `server.signedIn` is the session cookie; `server.fail` holds [method, path regex,
+// status] answers, used once each; `server.signInError` makes Continue with Google come back refused. Register after
+// the catch-all 404 route (the newest route wins). `ACCOUNT` is what the app keeps once /api/me has said who it is.
+const ACCOUNT = JSON.stringify({ ...USER, role: 'rider' });
+const DOC_FILES = { plan: 'coach/plan.json', workouts: 'coach/workouts.json', mine: 'workouts/mine.json', notes: 'coach/PROGRAM.md' };
+async function mockApi(ctx, files, server = {}) {
+  Object.assign(server, { signedIn: true, fail: [], calls: [], signInError: '', ...server });
+  const ver = {};
+  const byId = (a, b) => (a.id < b.id ? -1 : 1);
+  const index = () => (files['index.json'] ||= { version: 1, rides: [] });
+  const rideFile = (id) => `rides/${id.slice(0, 4)}/${id}.json`;
+  await ctx.route((url) => url.pathname.startsWith('/api/'), (r) => {
+    const req = r.request(), method = req.method(), p = new URL(req.url()).pathname, body = req.postData() ? JSON.parse(req.postData()) : null;
+    const send = (status, b) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(b) });
+    server.calls.push(`${method} ${p}`);
+    const f = server.fail.findIndex(([m, re]) => m === method && re.test(p));
+    if (f >= 0) return send(server.fail.splice(f, 1)[0][2], { error: 'scripted' });
+    if (p === '/api/auth/sign-in/social') { // Google is skipped: straight back to the app, signed in (or refused)
+      if (!server.signInError) server.signedIn = true;
+      return send(200, { url: server.signInError ? `${body.errorCallbackURL}&error=${server.signInError}` : body.callbackURL });
+    }
+    if (p === '/api/auth/sign-out') { server.signedIn = false; return send(200, { success: true }); }
+    if (!server.signedIn) return send(401, { error: 'signed_out' });
+    if (p === '/api/me') return send(200, { user: USER, role: 'rider', limits: LIMITS });
+    if (p === '/api/rides') return send(200, { version: 1, rides: index().rides });
+    if (p === '/api/rides/save') {
+      const ids = new Set(body.rides.map((d) => d.summary.id));
+      index().rides = index().rides.filter((x) => !ids.has(x.id)).concat(body.rides.map((d) => d.summary)).sort(byId);
+      for (const d of body.rides) files[rideFile(d.summary.id)] = d;
+      return send(200, { version: 1, rides: index().rides });
+    }
+    if (p === '/api/rides/delete') {
+      index().rides = index().rides.filter((x) => !body.ids.includes(x.id));
+      for (const id of body.ids) delete files[rideFile(id)];
+      return send(200, { version: 1, rides: index().rides });
+    }
+    const ride = p.match(/^\/api\/rides\/(.+)$/);
+    if (ride) { const d = files[rideFile(decodeURIComponent(ride[1]))]; return d ? send(200, d) : send(404, { error: 'not_found' }); }
+    const name = p.slice(5), path = DOC_FILES[name];
+    if (!path) return send(404, { error: 'not_found' }); // bike photos: none in the smoke test
+    const cur = files[path] === undefined ? 0 : ver[name] || 1;
+    if (method === 'GET') return send(200, { version: cur, doc: files[path] ?? null });
+    if (body.version !== cur) return send(409, { error: 'stale', version: cur, doc: files[path] ?? null });
+    files[path] = body.doc; ver[name] = cur + 1;
+    return send(200, { version: cur + 1 });
   });
+  return server;
 }
+/** Signs this page in or out the way a session would: the server's cookie and the account the app keeps. */
+const setSession = (page, server, on) => { server.signedIn = on; return page.evaluate(([a, o]) => (o ? localStorage.setItem('rodillo.account', a) : localStorage.removeItem('rodillo.account')), [ACCOUNT, on]); };
 const rowSel = async (page, list, name) => {
   const i = (await listOf(page, list)).flatMap((s) => s.rows).find((r) => r.name === name)?.i;
   if (i === undefined) throw new Error(`library: no row "${name}" in ${list}`);
@@ -284,7 +326,7 @@ async function libraryStep(page, label) {
   ok(`${label}: Workouts: ERG / Slope switch, groups, open row, readout, real-climb detail slider`);
 }
 
-// Mine (desktop): signed in with a token, mine.json from the mocked GitHub API; then signed out and back in
+// Mine (desktop): signed in (a Rodillo session), the mine doc from the mocked API; then signed out and back in
 /** Builder (new ERG workout: warm-up, 20 min at 75%, cool-down): type into each field of the steady block, then a repeat. */
 async function builderFields(page, fail) {
   const ftp = DEFAULT_SETTINGS.ftp;
@@ -338,13 +380,12 @@ async function builderFields(page, fail) {
 async function mineRun() {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
-  await ctx.route((url) => url.href.startsWith(`https://api.github.com/repos/${DEFAULT_REPO}/contents/workouts/mine.json`),
-    (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sha: 'smoke', content: Buffer.from(JSON.stringify(MINE)).toString('base64') }) }));
+  const server = await mockApi(ctx, { 'workouts/mine.json': MINE });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`mine: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`mine console: ${m.text()}`); });
   const fail = (what) => { throw new Error(`mine: ${what}`); };
-  const token = (on) => page.evaluate((t) => (t ? localStorage.setItem('rodillo.sync', JSON.stringify({ token: 'smoke-token' })) : localStorage.removeItem('rodillo.sync')), on);
+  const token = (on) => setSession(page, server, on);
   await page.goto(base, { waitUntil: 'load' });
   await token(true);
   await page.reload({ waitUntil: 'load' });
@@ -382,7 +423,34 @@ async function mineRun() {
   await page.click('#tabs button[data-tab="workouts"]');
   await page.waitForFunction(() => document.querySelectorAll('#mine-list .wo').length === 2, null, { timeout: 5000 });
   if (await kindsShown(page) !== 'mine') fail('signed in again: did not land on Mine');
-  ok('desktop: Workouts: Mine signed in (seeded token), newest first, Edit; hidden signed out, back on sign-in');
+  ok('desktop: Workouts: Mine signed in (a Rodillo session), newest first, Edit; hidden signed out, back on sign-in');
+
+  // the session ends on its own (a 401, the account still here): Mine hides like signed out, nothing is wiped, and
+  // the Sync tab offers Sign in again; signing in again brings it all back
+  await page.evaluate(() => localStorage.setItem('rodillo.minePending', JSON.stringify({ 'mine-offline': { w: { id: 'mine-offline', name: 'Offline edit', steps: [{ dur: 60, power: 0.5 }] }, at: '2026-11-29T10:00:00Z' } })));
+  server.signedIn = false;
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('rodillo.account') || '{}').expired === true, null, { timeout: 5000 }).catch(() => fail('a 401 did not mark the session ended'));
+  await page.click('#tabs button[data-tab="workouts"]');
+  await page.waitForFunction(() => document.querySelector('#kind-btn-mine').classList.contains('hidden') && !document.querySelectorAll('#mine-list .wo').length, null, { timeout: 5000 })
+    .catch(() => fail('session ended: Mine still shows'));
+  await page.waitForFunction(() => /Signed out: your plan and history are private\. Sign in again in/.test(document.querySelector('#today .plan-src')?.textContent || ''), null, { timeout: 3000 })
+    .catch(() => fail("session ended: Today doesn't say Sign in again"));
+  if (!(await lsGet(page, 'mineDoc')) || !(await lsGet(page, 'minePending'))?.['mine-offline']) fail('session ended: the cached workouts or the unsent edit were wiped');
+  await page.click('#btn-settings');
+  await page.click('#set-tabs button[data-stab="sync"]');
+  await page.waitForFunction(() => document.querySelector('#account-row').dataset.state === 'ended' && /Signed in as rider@example\.com/.test(document.querySelector('#account-row').textContent)
+    && document.querySelector('#btn-signin')?.textContent === 'Sign in again', null, { timeout: 3000 }).catch(() => fail('session ended: no Sign in again on the Sync tab'));
+  await page.click('#btn-signin'); // the mock skips Google: back at once, signed in
+  await page.waitForFunction(() => /Signed in$/.test(document.querySelector('#account-row .muted')?.textContent || '') && document.querySelector('#account-row').dataset.state === 'in', null, { timeout: 5000 })
+    .catch(async () => fail(`signed in again: Sync tab says ${await page.textContent('#account-row')}`));
+  if (/signin=/.test(page.url())) fail(`the sign-in return stayed in the address bar: ${page.url()}`);
+  await page.waitForFunction(() => !Object.keys(JSON.parse(localStorage.getItem('rodillo.minePending') || '{}')).length, null, { timeout: 5000 }).catch(() => fail('signed in again: the edit kept from the ended session was not sent'));
+  if (!server.calls.includes('POST /api/mine')) fail('signed in again: no write of Mine');
+  await page.click('#settings [data-close]');
+  await page.click('#tabs button[data-tab="workouts"]');
+  await page.waitForFunction(() => document.querySelectorAll('#mine-list .wo').length === 3, null, { timeout: 5000 }).catch(() => fail('signed in again: Mine has not got all three workouts'));
+  ok('desktop: a session that ends on its own hides Mine and Today, wipes nothing, Sync offers Sign in again; signing in again sends the kept edit');
 
   // builder field edits: every field takes a good value (the block, its readout and the timeline follow) and turns red
   // on a bad one, leaving the block as it was
@@ -398,38 +466,39 @@ async function mineRun() {
   await page.waitForSelector('#builder.hidden', { state: 'attached', timeout: 3000 });
   ok('desktop: builder fields: good values applied, bad ones red and ignored (length, %, ramp, watts, grade, repeat, cadence, name, cue, messages)');
 
-  // Settings > Sync, token cleared while the builder is open: the other screens follow (builder closed, no Mine,
-  // Today's hero on the public plan), without Settings knowing which screens those are
+  // Settings > Sync, Sign out while the builder is open: the other screens follow (builder closed, no Mine, Today's hero
+  // on the public plan), without Settings knowing which screens those are
   await page.click('#btn-settings');
   await page.click('#set-tabs button[data-stab="sync"]');
-  if (await page.inputValue('#set-token') !== 'smoke-token') fail('Sync tab does not show the token');
-  await page.fill('#set-token', '');
+  await page.waitForFunction(() => /Signed in as rider@example\.com/.test(document.querySelector('#account-row').textContent) && document.querySelector('#btn-signout'), null, { timeout: 3000 })
+    .catch(async () => fail(`Sync tab does not show the account: ${await page.textContent('#account-row')}`));
   // the builder covers Settings (and closes it), so both can't be open by hand; closing the builder when access goes is a
   // safeguard, driven here through the DOM
   await page.$eval('#btn-new-wo', (b) => b.click());
   await page.waitForSelector('#builder:not(.hidden)', { timeout: 3000 });
-  await page.$eval('#btn-token', (b) => b.click());
-  await page.waitForFunction(() => /Sync turned off/.test(document.querySelector('#token-status').textContent), null, { timeout: 3000 });
-  await page.waitForFunction(() => /Signed out: your plan and history are private/.test(document.querySelector('#today .plan-src')?.textContent || ''), null, { timeout: 3000 })
-    .catch(() => fail('Today\'s hero not refreshed after sync was turned off'));
-  if (!(await page.isHidden('#builder')) || !(await page.isHidden('#kind-btn-mine')) || await page.locator('#mine-list .wo').count() || (await lsGet(page, 'sync')).token) fail('sync off: builder still open, Mine still offered or the token kept');
-  ok('desktop: Settings > Sync, token cleared: builder closed, Mine hidden, Today signed out');
+  await page.$eval('#btn-signout', (b) => b.click());
+  await page.waitForFunction(() => /Signed out on this browser/.test(document.querySelector('#account-row').textContent) && document.querySelector('#btn-signin')?.textContent === 'Continue with Google', null, { timeout: 3000 })
+    .catch(async () => fail(`after Sign out the Sync tab says ${await page.textContent('#account-row')}`));
+  await page.waitForFunction(() => /Signed out: your plan and history are private\. Continue with Google in/.test(document.querySelector('#today .plan-src')?.textContent || ''), null, { timeout: 3000 })
+    .catch(() => fail('Today\'s hero not refreshed after signing out'));
+  if (!(await page.isHidden('#builder')) || !(await page.isHidden('#kind-btn-mine')) || await page.locator('#mine-list .wo').count() || await lsGet(page, 'account') || server.signedIn) fail('signed out: builder still open, Mine still offered, the account kept or the session still on');
+  ok('desktop: Settings > Sync, Sign out: session ended on the server, builder closed, Mine hidden, Today signed out');
 
-  // Leaving rodillo-data wipes this browser: private caches, ride files and settings go; a ride that never synced
-  // is asked about first (Cancel keeps everything, token included)
+  // Signing out wipes this browser: private caches, ride files and settings go; a ride that never synced is asked
+  // about first (Cancel keeps everything, the session included)
   const PRIVATE = { remoteIndex: HISTORY, remoteIndexAt: 1, coachPlan: { name: 'Coach', days: {} }, whoop: { '2026-11-18': { recovery: 40 } }, garagePhotos: { x: 'data:' }, settingsBase: {} };
-  const seedPrivate = () => page.evaluate(async ([priv, tok]) => {
+  const seedPrivate = () => { server.signedIn = true; return page.evaluate(async ([priv, acct]) => {
     for (const [k, v] of Object.entries(priv)) localStorage.setItem(`rodillo.${k}`, JSON.stringify(v));
-    localStorage.setItem('rodillo.sync', tok);
+    localStorage.setItem('rodillo.account', acct);
     localStorage.setItem('rodillo.settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('rodillo.settings') || '{}'), ftp: 262, riderName: 'Smoke' }));
     await new Promise((res, rej) => { const o = indexedDB.open('rodillo', 2); o.onsuccess = () => { const t = o.result.transaction('rides', 'readwrite'); t.objectStore('rides').put({ id: 1, status: 'done', synced: false, summary: { id: '2026-11-18T0900' } }); t.oncomplete = res; t.onerror = rej; }; o.onerror = rej; });
-  }, [PRIVATE, TOKEN]);
+  }, [PRIVATE, ACCOUNT]); };
   const ridesHere = () => page.evaluate(() => new Promise((res) => { const o = indexedDB.open('rodillo', 2); o.onsuccess = () => { const r = o.result.transaction('rides').objectStore('rides').count(); r.onsuccess = () => res(r.result); }; }));
   const clearToken = async () => {
     await page.click('#btn-settings');
     await page.click('#set-tabs button[data-stab="sync"]');
-    await page.fill('#set-token', '');
-    await page.click('#btn-token');
+    await page.waitForSelector('#btn-signout', { timeout: 3000 });
+    await page.click('#btn-signout');
     await page.waitForFunction(() => !document.querySelector('#modal').classList.contains('hidden'), null, { timeout: 3000 }).catch(() => fail('no question about the ride that never synced'));
     if (!/1 ride\b/.test(await page.textContent('#modal'))) fail(`sign-out question: ${await page.textContent('#modal')}`);
   };
@@ -438,12 +507,12 @@ async function mineRun() {
   await clearToken();
   await page.click('#modal-cancel');
   await page.waitForTimeout(200);
-  if (!(await lsGet(page, 'sync')).token || !(await lsGet(page, 'remoteIndex')) || await ridesHere() !== 1 || await page.inputValue('#set-token') !== 'smoke-token') fail('Cancel still signed out or wiped');
+  if (!(await lsGet(page, 'account')) || !server.signedIn || !(await lsGet(page, 'remoteIndex')) || await ridesHere() !== 1 || !/Signed in as/.test(await page.textContent('#account-row'))) fail('Cancel still signed out or wiped');
   await page.click('#settings [data-close]');
   await clearToken();
   await page.click('#modal-ok');
-  await page.waitForFunction(() => /Sync turned off/.test(document.querySelector('#token-status').textContent), null, { timeout: 3000 });
-  const left = await page.evaluate((keys) => keys.filter((k) => localStorage.getItem(`rodillo.${k}`) !== null), Object.keys(PRIVATE));
+  await page.waitForFunction(() => /Signed out on this browser/.test(document.querySelector('#account-row').textContent), null, { timeout: 3000 });
+  const left = await page.evaluate((keys) => keys.filter((k) => localStorage.getItem(`rodillo.${k}`) !== null), [...Object.keys(PRIVATE), 'account']);
   const st = await lsGet(page, 'settings');
   const baseNow = JSON.stringify(await lsGet(page, 'settingsBase')); // rebuilt from the default settings at once
   if (left.filter((k) => k !== 'settingsBase').length || /262|Smoke/.test(baseNow) || await ridesHere() || st.ftp === 262 || st.riderName === 'Smoke') fail(`base ${baseNow}; `+`signed out but left behind: ${left.join()} rides ${await ridesHere()} ftp ${st.ftp} name ${st.riderName}`);
@@ -481,8 +550,8 @@ async function todayRun(viewport, label) {
   const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
   await ctx.route((url) => url.pathname.endsWith('/plans/current.json'), (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PLAN) }));
-  const gh = {}; // signed in: history comes from the mocked rodillo-data (the plan stays the public one above)
-  await mockGitHub(ctx, gh);
+  const gh = { 'coach/plan.json': PLAN }; // signed in: history and the plan come from the mocked API (the same plan as the public one above)
+  await mockApi(ctx, gh);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`today ${label}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`today ${label} console: ${m.text()}`); });
@@ -496,15 +565,15 @@ async function todayRun(viewport, label) {
   };
   const toRideAndBack = async (sel, tab) => {
     await page.click(sel);
-    await page.waitForFunction(() => document.querySelector('#ridepage.active') && /details are in rodillo-data/.test(document.querySelector('#rd').textContent), null, { timeout: 3000 });
+    await page.waitForFunction(() => document.querySelector('#ridepage.active') && /details are in your Rodillo account/.test(document.querySelector('#rd').textContent), null, { timeout: 3000 });
     await page.click('#rd [data-rd="back"]');
     await page.waitForSelector('#home.active', { timeout: 3000 });
     if (await page.getAttribute('#home', 'data-tab') !== tab) fail(`Back from a ride page left ${tab}`);
   };
   await page.clock.setFixedTime(DAY_AT.workout);
   await page.goto(base, { waitUntil: 'load' });
-  await page.evaluate((t) => localStorage.setItem('rodillo.sync', t), TOKEN);
-  const seed = (rides) => { // rodillo-data and this browser's cached copy agree, so the first draw already has them
+  await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT);
+  const seed = (rides) => { // the server and this browser's cached copy agree, so the first draw already has them
     gh['index.json'] = { rides };
     return page.evaluate((r) => localStorage.setItem('rodillo.remoteIndex', JSON.stringify(r)), rides);
   };
@@ -1577,14 +1646,14 @@ async function phoneRideRun() {
 async function run(viewport, label) {
   const phone = label === 'phone';
   const ctx = await browser.newContext({ viewport, hasTouch: label === 'phone', isMobile: label === 'phone' });
-  // nothing leaves the machine: GitHub and fonts CDNs get an empty answer (rodillo-data's index: the history)
+  // nothing leaves the machine: fonts CDNs get an empty answer; the mocked API serves the history
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
   const history = { rides: HISTORY };
-  // HISTORY[1]'s ride file, so its ride page loads (and can be deleted); HISTORY[2] has none ("details are in rodillo-data")
+  // HISTORY[1]'s ride file, so its ride page loads (and can be deleted); HISTORY[2] has none ("details are in your Rodillo account")
   const del = HISTORY[1], delAt = Date.parse(del.start);
   const delDoc = buildRide(Array.from({ length: 120 }, (_, t) => ({ t: delAt + t * 1000, wt: t, power: 200, target: 0, hr: 140, cadence: 90, speed: 8, distance: t * 8, grade: 0 })),
     { name: del.name, ftp: 250, startMs: delAt });
-  await mockGitHub(ctx, { get 'index.json'() { return history; }, [`rides/${del.id.slice(0, 4)}/${del.id}.json`]: delDoc });
+  const server = await mockApi(ctx, { get 'index.json'() { return history; }, [`rides/${del.id.slice(0, 4)}/${del.id}.json`]: delDoc }, { signedIn: false });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${label}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`${label} console: ${m.text()}`); });
@@ -1611,14 +1680,14 @@ async function run(viewport, label) {
 
   // Training tab (js/training.js): seeded synced history -> stats card, fitness chart, weekly bars, power curve,
   // time in zones and the rides list; then the history is taken away again and the tab shows its empty state
-  // signed out first: a cached history must not show (only the sign-in line), then signed in with a token
+  // signed out first: a cached history must not show (only the sign-in line), then signed in
   await page.evaluate((idx) => localStorage.setItem('rodillo.remoteIndex', JSON.stringify(idx)), HISTORY);
   await page.click('#tabs button[data-tab="today"]');
   await page.click('#tabs button[data-tab="training"]');
   await page.waitForFunction(() => document.querySelector('#tab-training').classList.contains('locked') && /history is private/.test(document.querySelector('#sync-status').textContent), null, { timeout: 3000 })
     .catch(() => { throw new Error(`training (${label}): not locked signed out`); });
   if (await page.locator('#ride-table [data-ride]').count() || await shownNow(page, '#training-cards')) throw new Error(`training (${label}): cached history shows signed out`);
-  await page.evaluate((t) => localStorage.setItem('rodillo.sync', t), TOKEN);
+  await setSession(page, server, true);
   await page.click('#tabs button[data-tab="today"]');
   await page.click('#tabs button[data-tab="training"]');
   await page.waitForFunction((n) => document.querySelectorAll('#ride-table [data-ride]').length >= n, HISTORY.length, { timeout: 3000 });
@@ -1651,14 +1720,15 @@ async function run(viewport, label) {
   if ((phone ? tr.list : tr.table) !== HISTORY.length || (phone ? tr.table : tr.list) !== 0) fail(`rides list: table ${tr.table} rows, list ${tr.list} cards`);
   if (tr.names.join() !== HISTORY.map((r) => r.id).join()) fail('rides not newest first');
   if (!tr.rows.includes('Smoke ride 3') || !/HR/.test(tr.rows) || !/Drift|%/.test(tr.rows)) fail('ride rows missing names, HR-only TSS or compliance / drift');
-  // a row opens its ride page (signed out: the "details are in rodillo-data" note), Back returns to Training
+  // a row opens its ride page (no ride file: the "details are in your Rodillo account" note), Back returns to Training
   await page.click(`#ride-table ${phone ? '.rl' : 'tr'}[data-ride="${HISTORY[2].id}"] ${phone ? '.rl-name' : 'td'}`);
-  await page.waitForFunction(() => document.querySelector('#ridepage.active') && /details are in rodillo-data/.test(document.querySelector('#rd').textContent), null, { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelector('#ridepage.active') && /details are in your Rodillo account/.test(document.querySelector('#rd').textContent), null, { timeout: 3000 });
   await page.click('#rd [data-rd="back"]');
   await page.waitForSelector('#home.active', { timeout: 3000 });
   if (await page.getAttribute('#home', 'data-tab') !== 'training') fail('Back from a ride page left the Training tab');
-  // Delete on a synced ride's page (Nov 25): asks (Cancel keeps it), then it leaves the list at once; the git data API
-  // isn't mocked, so rodillo-data's copy waits in pendingDeletes for the next sync
+  // Delete on a synced ride's page (Nov 25): asks (Cancel keeps it), then it leaves the list at once; the server's
+  // delete fails here (a 503), so the account's copy waits in pendingDeletes for the next sync
+  server.fail.push(['POST', /\/api\/rides\/delete$/, 503]);
   if (await page.locator('#ride-table [data-del]').count()) fail('the rides list still has its own Delete buttons');
   await page.click(`#ride-table ${phone ? '.rl' : 'tr'}[data-ride="${del.id}"] ${phone ? '.rl-name' : 'td'}`);
   const delBtn = '#rd [data-rd="delete"] >> visible=true'; // desktop: top right; phone: at the bottom
@@ -1667,7 +1737,7 @@ async function run(viewport, label) {
     await page.click(delBtn);
     await page.waitForFunction(() => !document.querySelector('#modal').classList.contains('hidden'), null, { timeout: 3000 });
     const t = await page.textContent('#modal');
-    if (!/Delete this ride\?/.test(t) || !/from your synced history in rodillo-data/.test(t)) fail(`delete question: ${t}`);
+    if (!/Delete this ride\?/.test(t) || !/from your synced history in Rodillo/.test(t)) fail(`delete question: ${t}`);
   };
   await askDel();
   await page.click('#modal-cancel');
@@ -1679,13 +1749,13 @@ async function run(viewport, label) {
   await page.waitForFunction((id) => !document.querySelector(`#ride-table [data-ride="${id}"]`), del.id, { timeout: 3000 }).catch(() => fail('the deleted ride is still in the list'));
   if (await page.locator(`#ride-table ${phone ? '.rl' : 'tr'}[data-ride]`).count() !== HISTORY.length - 1) fail('Delete removed more than one ride from the list');
   await page.waitForFunction((id) => (JSON.parse(localStorage.getItem('rodillo.pendingDeletes') || '[]')).includes(id), del.id, { timeout: 5000 })
-    .catch(() => fail('the failed rodillo-data delete was not queued'));
+    .catch(() => fail('the failed server delete was not queued'));
   // deleted on another device (Nov 25): this device's synced recording leaves once a fresh index lacks it (here, on
   // opening Training); one pushed a minute ago and one never synced stay
   const day = new Date(); day.setHours(6, 0, 0, 0);
   const local = ['gone', 'justPushed', 'notSynced'].map((k, i) => {
     const d = new Date(day.getTime() + i * 36e5);
-    return { id: d.getTime(), name: k, status: 'done', demo: false, synced: k !== 'notSynced', ...(k === 'justPushed' ? { syncedTo: DEFAULT_REPO, syncedAt: Date.now() - 6e4 } : {}),
+    return { id: d.getTime(), name: k, status: 'done', demo: false, synced: k !== 'notSynced', ...(k === 'gone' ? { syncedTo: USER.id, syncedAt: 0 } : k === 'justPushed' ? { syncedTo: USER.id, syncedAt: Date.now() - 6e4 } : {}),
       summary: { ...HISTORY[0], id: `${d.toLocaleDateString('en-CA')}T0${6 + i}00`, start: d.toISOString(), name: `Local ${k}` } };
   });
   const idb = (fn, arg) => page.evaluate(([f, a]) => new Promise((res, rej) => { const o = indexedDB.open('rodillo', 2); o.onsuccess = () => { const t = o.result.transaction('rides', 'readwrite'), st = t.objectStore('rides'); const out = new Function('st', 'a', f)(st, a); t.oncomplete = () => res(out?.result); t.onerror = rej; }; o.onerror = rej; }), [fn, arg]);
@@ -1708,8 +1778,8 @@ async function run(viewport, label) {
   await page.click('#tabs button[data-tab="training"]');
   await page.waitForFunction(() => /No rides yet/.test(document.querySelector('#ride-table').textContent), null, { timeout: 3000 });
   await page.click('#tabs button[data-tab="today"]');
-  await page.evaluate(() => localStorage.removeItem('rodillo.sync')); // the rest of the run is signed out, as before
-  ok(`${label}: Training: locked signed out; signed in: stats card, fitness chart, weekly bars, power curve, zones and rides from synced history; Delete on a ride page (Cancel keeps it, then gone from the list and queued for rodillo-data); a ride deleted on another device leaves this one`);
+  await setSession(page, server, false); // the rest of the run is signed out, as before
+  ok(`${label}: Training: locked signed out; signed in: stats card, fitness chart, weekly bars, power curve, zones and rides from synced history; Delete on a ride page (Cancel keeps it, then gone from the list and queued for the server); a ride deleted on another device leaves this one`);
 
   await libraryStep(page, label);
 
@@ -1818,21 +1888,15 @@ async function run(viewport, label) {
     for (const [tab, sel, key, typed, want] of edits) { await onTab(tab); await put(sel, typed); await expect(key, want, `${tab} tab`); }
     await musicIs(page, 'off', 'Title music set to Off', 3000);
     await onTab('sync');
-    const repo = await page.inputValue('#set-repo');
-    await page.fill('#set-repo', 'smoke/rodillo-data');
-    await page.click('#btn-token');
-    await page.waitForFunction(() => /Sync turned off|Syncing with/.test(document.querySelector('#token-status').textContent), null, { timeout: 3000 });
-    const sync = await page.evaluate(() => JSON.parse(localStorage.getItem('rodillo.sync') || '{}'));
-    if (sync.repo !== 'smoke/rodillo-data') throw new Error(`settings: Sync tab saved repo ${sync.repo}`);
+    // signed out: the account row is Continue with Google, no token or repo fields any more
+    const row = await page.$eval('#account-row', (el) => ({ state: el.dataset.state, btn: el.querySelector('#btn-signin')?.textContent, text: el.textContent }));
+    if (row.state !== 'out' || row.btn !== 'Continue with Google' || !/invite-only/.test(row.text) || await page.locator('#set-token, #set-repo, #btn-token').count()) throw new Error(`settings: Sync tab signed out: ${JSON.stringify(row)}`);
+    if (!(await shownNow(page, '#imp-btn'))) throw new Error('settings: Sync tab lost Import ride history');
     await page.click('#settings [data-close]');
     await page.waitForSelector('#settings.hidden', { state: 'attached', timeout: 3000 });
     // reopen: back on the Sync tab, every field shows what was saved; then put each one back
     await page.click('#btn-settings');
     await shown('#settings [data-pane="sync"]');
-    if (await page.inputValue('#set-repo') !== 'smoke/rodillo-data') throw new Error('settings: reopened Sync tab lost the repo');
-    await page.fill('#set-repo', repo);
-    await page.click('#btn-token');
-    await page.waitForFunction((r) => JSON.parse(localStorage.getItem('rodillo.sync') || '{}').repo === r, repo, { timeout: 3000 });
     for (const [tab, sel, key, typed, , back] of edits) {
       await onTab(tab);
       if (await page.inputValue(sel) !== typed) throw new Error(`settings: reopened ${tab} tab shows ${sel} = ${await page.inputValue(sel)}, saved ${typed}`);
@@ -1973,19 +2037,197 @@ async function lateCssRun(viewport, label) {
   await ctx.close();
 }
 
+// ---- two devices on one account (launch session 4): the Mac and the phone share one fake Rodillo API
+// (test/fake-api.mjs), the way two devices share the Worker. A setting changed on either reaches the other on reload. A
+// ride on the Mac (Demo, marked a real ride just before End through the debug handle `window.rodillo`: from there on
+// it is the app's own path) fails its first save, waits on the device, goes up on Sync now and shows on both; its FTP,
+// accepted on the Mac's done page, reaches the phone. Bike photos come from the account; signing out on the phone
+// leaves nothing personal on its screen, the photo included.
+// A 1x1 WebP (lossless): what GET /api/garage/<model> serves for the Lux Trail.
+const WEBP = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+async function twoDevicesRun() {
+  const api = fakeApi({ photos: { 'canyon-lux-trail-cf-7': WEBP } });
+  const fail = (what) => { throw new Error(`two devices: ${what}`); };
+  const until = async (fn, what, ms = 8000) => { for (const t0 = Date.now(); !(await fn());) { if (Date.now() - t0 > ms) fail(what); await new Promise((r) => setTimeout(r, 50)); } };
+  const open = async (label, viewport, phone, clockAt) => {
+    const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
+    await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
+    await api.route(ctx); // after the catch-all: the newest route wins
+    if (clockAt) await ctx.clock.install({ time: clockAt });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => errors.push(`two devices ${label}: ${e.message}`));
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`two devices ${label} console: ${m.text()}`); });
+    await page.goto(base, { waitUntil: 'load' });
+    await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT); // what /api/me's answer leaves here
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => document.querySelectorAll('#workout-list .wo').length > 0, null, { timeout: 5000 });
+    return { ctx, page };
+  };
+  const setting = (page, key) => page.evaluate((k) => JSON.parse(localStorage.getItem('rodillo.settings') || '{}')[k], key);
+  const change = async (page, tab, sel, value) => {
+    await page.click('#btn-settings');
+    await page.click(`#set-tabs button[data-stab="${tab}"]`);
+    await page.waitForSelector(`#settings ${sel}`, { state: 'visible', timeout: 3000 });
+    await page.selectOption(sel, value);
+    await page.click('#settings [data-close]');
+  };
+  const fieldIs = async (page, tab, sel, want, what) => {
+    await page.click('#btn-settings');
+    await page.click(`#set-tabs button[data-stab="${tab}"]`);
+    await page.waitForFunction(([s, w]) => document.querySelector(s)?.value === w, [`#settings ${sel}`, want], { timeout: 3000 })
+      .catch(async () => fail(`${what}: ${sel} shows ${await page.inputValue(`#settings ${sel}`)}, expected ${want}`));
+    await page.click('#settings [data-close]');
+  };
+
+  // the Mac first: an account with no plan gets the starter plan (version 0 creates it); then the phone reads it
+  const mac = await open('Mac', { width: 1280, height: 800 }, false, new Date('2026-11-19T18:00:00'));
+  await until(() => api.doc('plan'), 'the Mac did not create the starter plan');
+  if (api.doc('plan').name !== 'My plan' || api.doc('plan').ftp !== DEFAULT_SETTINGS.ftp) fail(`starter plan ${JSON.stringify(api.doc('plan'))}`);
+  const phone = await open('phone', { width: 390, height: 844 }, true);
+  await until(() => lsGet(phone.page, 'coachPlan'), 'the phone did not load the plan');
+  if (api.state.calls.filter((c) => c === 'POST /api/plan').length !== 1) fail(`plan writes on start: ${api.state.calls.filter((c) => c.startsWith('POST')).join(', ')}`);
+  ok('two devices: the first device creates the starter plan (version 0), the second reads it and writes nothing');
+
+  // a setting on the Mac reaches the phone on reload, and one on the phone reaches the Mac
+  await change(mac.page, 'ride', '#set-countdown', 'soft');
+  await until(() => api.doc('plan').settings?.countdownSound === 'soft', 'the Mac did not send Countdown sounds to the plan');
+  await phone.page.reload({ waitUntil: 'load' });
+  await until(async () => (await setting(phone.page, 'countdownSound')) === 'soft', 'the phone did not get Countdown sounds from the plan');
+  await fieldIs(phone.page, 'ride', '#set-countdown', 'soft', 'phone after reload');
+  await change(phone.page, 'ride', '#set-taps', 'off');
+  await until(() => api.doc('plan').settings?.taps === 'off', 'the phone did not send Tap sounds to the plan');
+  await mac.page.reload({ waitUntil: 'load' });
+  await until(async () => (await setting(mac.page, 'taps')) === 'off', 'the Mac did not get Tap sounds from the plan');
+  if ((await setting(mac.page, 'countdownSound')) !== 'soft') fail('the Mac lost its own change after the phone wrote the plan');
+  ok('two devices: a setting changed on the Mac shows on the phone after a reload, and the other way; neither overwrites the other');
+
+  // a workout saved in the Mac's builder (the account's mine doc): still in Mine after a reload, and on the phone
+  const mineNames = (page) => page.$$eval('#mine-list .wo .wo-name', (ns) => ns.map((x) => x.textContent.trim()));
+  const toMine = async (page) => { await page.click('#tabs button[data-tab="workouts"]'); await page.click('#wo-kind button[data-kind="mine"]'); await page.waitForSelector('#kind-mine:not(.hidden)', { timeout: 3000 }); };
+  await toMine(mac.page);
+  await mac.page.click('#btn-new-wo');
+  await mac.page.waitForFunction(() => document.activeElement?.id === 'b-name', null, { timeout: 3000 });
+  await mac.page.fill('#b-name', 'Two devices tempo');
+  await mac.page.click('#b-save');
+  await mac.page.waitForSelector('#builder.hidden', { state: 'attached', timeout: 5000 });
+  await until(() => api.doc('mine')?.workouts?.some((w) => w.name === 'Two devices tempo' && /^mine-/.test(w.id)), 'the builder did not save to the account');
+  await mac.page.reload({ waitUntil: 'load' });
+  await toMine(mac.page);
+  await mac.page.waitForFunction(() => [...document.querySelectorAll('#mine-list .wo .wo-name')].some((x) => x.textContent.trim() === 'Two devices tempo'), null, { timeout: 5000 })
+    .catch(async () => fail(`Mac Mine after a reload: ${(await mineNames(mac.page)).join(', ')}`));
+  if (await lsGet(mac.page, 'minePending') && Object.keys(await lsGet(mac.page, 'minePending')).length) fail('the saved workout is still pending on the Mac');
+  await phone.page.reload({ waitUntil: 'load' });
+  await toMine(phone.page);
+  await phone.page.waitForFunction(() => [...document.querySelectorAll('#mine-list .wo .wo-name')].some((x) => x.textContent.trim() === 'Two devices tempo'), null, { timeout: 5000 })
+    .catch(async () => fail(`phone Mine: ${(await mineNames(phone.page)).join(', ')}`));
+  await mac.page.click('#tabs button[data-tab="today"]');
+  await phone.page.click('#tabs button[data-tab="today"]');
+  ok('two devices: a workout saved in the Mac\'s builder is in Mine after a reload, and on the phone');
+
+  // a ride on the Mac (21 min at 260 W, clock paused and moved by runFor): the first save fails (503), the ride stays
+  // here as not synced; its FTP is offered and accepted on the done page
+  const page = mac.page;
+  const run = (ms) => page.clock.runFor(ms);
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await page.click('#btn-devices'); await page.click('#btn-demo'); await page.keyboard.press('Escape');
+  await page.evaluate(() => { window.rodillo.trainer.riderPower = 260; });
+  await page.click('#tabs button[data-tab="today"]');
+  await page.click('#btn-free');
+  for (let i = 0; i < 60 && !(await page.evaluate(() => document.querySelector('#ride.active') && window.rodillo.session?.started && !window.rodillo.launching)); i++) { await run(250); await page.waitForTimeout(40); }
+  if (!(await page.evaluate(() => window.rodillo.session?.started))) fail('the ride did not start');
+  for (let m = 0; m < 21; m++) await run(60e3);
+  await page.evaluate(() => { window.rodillo.demo = false; }); // from here on a real ride: saved, synced, its FTP offered
+  api.state.fail.push(['POST', /^\/api\/rides\/save$/, 503]);
+  await page.click('#r-end');
+  await page.waitForFunction(() => !document.querySelector('#modal').classList.contains('hidden'), null, { timeout: 3000 });
+  await page.click('#modal-ok');
+  await run(500);
+  await page.waitForFunction(() => /Not synced yet/.test(document.querySelector('#rd-syncst')?.textContent || ''), null, { timeout: 5000 })
+    .catch(async () => fail(`done page after a failed save: ${await page.textContent('#rd-syncst').catch(() => 'no sync line')}`));
+  if (api.index().rides.length) fail('the failed save still stored a ride');
+  const offer = await page.textContent('#dn-ftp [data-rd="setftp"]').catch(() => '');
+  const ftp = +(offer.match(/Update to (\d+) W/) || [])[1];
+  if (!(ftp > DEFAULT_SETTINGS.ftp)) fail(`no FTP offered after 21 min at 260 W: "${offer}"`);
+  await page.click('#dn-ftp [data-rd="setftp"]');
+  await page.waitForFunction((f) => document.querySelector('#dn-ftpmsg')?.textContent === `FTP is now ${f} W on all devices.`, ftp, { timeout: 5000 })
+    .catch(async () => fail(`after Update: ${await page.textContent('#dn-ftpmsg')}`));
+  if (api.doc('plan').ftp !== ftp || api.doc('plan').settings?.countdownSound !== 'soft') fail(`plan after Update: ${JSON.stringify(api.doc('plan'))}`);
+  await page.click('#rd [data-rd="done"]');
+  await page.waitForSelector('#home.active', { timeout: 3000 });
+  // the ride waits on the device; Sync now (Training) sends it: in the account's history, in Training
+  const local = await page.evaluate(() => new Promise((res) => { const o = indexedDB.open('rodillo', 2); o.onsuccess = () => { const r = o.result.transaction('rides').objectStore('rides').getAll(); r.onsuccess = () => res(r.result.map((x) => ({ id: x.summary?.id, synced: x.synced, demo: x.demo }))); }; }));
+  if (local.length !== 1 || local[0].synced || local[0].demo) fail(`the ride on the Mac: ${JSON.stringify(local)}`);
+  const id = local[0].id;
+  await page.click('#tabs button[data-tab="training"]');
+  await page.click('#btn-syncnow');
+  await until(() => api.ride(id), 'Sync now did not send the ride that failed');
+  const saved = api.ride(id);
+  if (saved.summary.source !== 'rodillo' || !(saved.streams?.power?.length > 1200) || saved.summary.ftp !== DEFAULT_SETTINGS.ftp) fail(`ride in the account: ${JSON.stringify({ ...saved.summary, bests: undefined, zones: undefined })}`);
+  await page.waitForFunction((rid) => document.querySelector(`#ride-table [data-ride="${rid}"]`), id, { timeout: 5000 }).catch(() => fail("the ride isn't in the Mac's Training"));
+  await page.waitForFunction(() => document.querySelector('#training-cards .stat'), null, { timeout: 3000 });
+  if (!(await page.evaluate(() => new Promise((res) => { const o = indexedDB.open('rodillo', 2); o.onsuccess = () => { const r = o.result.transaction('rides').objectStore('rides').getAll(); r.onsuccess = () => res(r.result[0]?.synced); }; })))) fail('the Mac still lists the ride as not synced');
+  ok(`two devices: a ride on the Mac whose save failed waits there, Sync now sends it (in /api/rides, in Training); its FTP (${ftp} W) accepted on the done page goes to the plan`);
+
+  // the phone: the new FTP and the ride after a reload
+  await phone.page.reload({ waitUntil: 'load' });
+  await until(async () => (await setting(phone.page, 'ftp')) === ftp, `the phone did not get FTP ${ftp}`);
+  await fieldIs(phone.page, 'rider', '#set-ftp', String(ftp), 'phone FTP');
+  await phone.page.click('#tabs button[data-tab="training"]');
+  await phone.page.waitForFunction((rid) => document.querySelector(`#ride-table [data-ride="${rid}"]`), id, { timeout: 5000 }).catch(() => fail("the Mac's ride isn't in the phone's Training"));
+  ok("two devices: the FTP accepted on the Mac and the Mac's ride show on the phone after a reload");
+
+  // bike photos from the account (GET /api/garage/<model>): the Lux Trail has one, the Aeroad none
+  const p = phone.page;
+  await p.click('#tabs button[data-tab="today"]');
+  await p.click('#btn-garage');
+  await p.waitForFunction(() => [...document.querySelectorAll('#garage .gar-tile img.bike-photo')].map((i) => i.src.slice(0, 22)).join() === 'data:image/webp;base64', null, { timeout: 5000 })
+    .catch(async () => fail(`Garage photos: ${await p.$$eval('#garage .gar-tile', (ts) => ts.map((t) => `${t.textContent.trim().slice(0, 30)}: ${t.querySelector('img')?.src.slice(0, 30) || 'no photo'}`).join(' | '))}`));
+  if (!api.state.calls.includes('GET /api/garage/canyon-lux-trail-cf-7') || !api.state.calls.includes('GET /api/garage/canyon-aeroad-cf-slx-7-di2')) fail('the Garage did not ask the account for both photos');
+  await p.keyboard.press('Escape');
+  await p.waitForSelector('#garage.hidden', { state: 'attached', timeout: 3000 });
+  ok('two devices: Garage tiles show the bike photo the account has (and none for the bike without one)');
+
+  // signing out on the phone: nothing personal stays on its screen or in its storage, the photo included
+  await p.click('#btn-settings');
+  await p.click('#set-tabs button[data-stab="sync"]');
+  await p.click('#btn-signout');
+  await p.waitForFunction(() => /Signed out on this browser/.test(document.querySelector('#account-row').textContent), null, { timeout: 5000 })
+    .catch(async () => fail(`phone sign-out: ${await p.textContent('#account-row')}${await p.isVisible('#modal') ? ` / asked: ${await p.textContent('#modal')}` : ''}`));
+  await p.click('#settings [data-close]');
+  await p.click('#tabs button[data-tab="training"]');
+  await p.waitForFunction(() => document.querySelector('#tab-training').classList.contains('locked'), null, { timeout: 3000 }).catch(() => fail('phone Training not locked after sign-out'));
+  await p.click('#tabs button[data-tab="today"]');
+  await p.waitForFunction(() => /Signed out: your plan and history are private/.test(document.querySelector('#today .plan-src')?.textContent || ''), null, { timeout: 3000 }).catch(() => fail('phone Today not signed out'));
+  await p.click('#btn-garage');
+  await p.waitForSelector('#garage:not(.hidden)', { timeout: 3000 });
+  if (await p.locator('#garage img.bike-photo').count()) fail('the bike photo still shows signed out');
+  // settingsBase and settingsPending come back at once from the default settings (nothing of the rider's in them)
+  const left = await p.evaluate(() => Object.keys(localStorage).filter((k) => /^rodillo\.(account|remoteIndex|coachPlan|coachWorkouts|mineDoc|garagePhotos)$/.test(k)
+    || (k === 'rodillo.settingsPending' && localStorage.getItem(k) !== '{}')).map((k) => `${k} ${localStorage.getItem(k).slice(0, 80)}`));
+  if (left.length || (await setting(p, 'ftp')) === ftp) fail(`phone after sign-out still has ${left.join(', ')} (ftp ${await setting(p, 'ftp')})`);
+  ok('two devices: signing out on the phone leaves nothing personal: Training locked, Today signed out, no bike photo, no account, history, plan or FTP kept');
+  await mac.ctx.close();
+  await phone.ctx.close();
+}
+
+const only = process.env.SMOKE_ONLY; // e.g. SMOKE_ONLY=twoDevices: one run while working on it (CI runs them all)
 try {
-  await run({ width: 1280, height: 800 }, 'desktop');
-  await run({ width: 390, height: 844 }, 'phone');
-  await iphoneTapsRun();
-  await mineRun();
-  await todayRun({ width: 1280, height: 800 }, 'desktop');
-  await todayRun({ width: 390, height: 844 }, 'phone');
-  await controlsRun({ width: 1280, height: 800 }, 'desktop');
-  await controlsRun({ width: 390, height: 844 }, 'phone');
-  await rideRun();
-  await phoneRideRun();
-  await lateCssRun({ width: 1280, height: 800 }, 'desktop');
-  await lateCssRun({ width: 390, height: 844 }, 'phone');
+  if (only === 'twoDevices') await twoDevicesRun();
+  else {
+    await run({ width: 1280, height: 800 }, 'desktop');
+    await run({ width: 390, height: 844 }, 'phone');
+    await iphoneTapsRun();
+    await mineRun();
+    await twoDevicesRun();
+    await todayRun({ width: 1280, height: 800 }, 'desktop');
+    await todayRun({ width: 390, height: 844 }, 'phone');
+    await controlsRun({ width: 1280, height: 800 }, 'desktop');
+    await controlsRun({ width: 390, height: 844 }, 'phone');
+    await rideRun();
+    await phoneRideRun();
+    await lateCssRun({ width: 1280, height: 800 }, 'desktop');
+    await lateCssRun({ width: 390, height: 844 }, 'phone');
+  }
 } finally {
   await browser.close();
   server.close();

@@ -1,20 +1,19 @@
 // @ts-check
 // Settings panel: the Rider / Ride / Road feel / Trainer / Sync tabs (#settings, #set-tabs), the trainer grade range,
-// GitHub token and sign-in row, and the ride history import (Settings > Sync). Moved out of js/app.js Nov 17
+// the account row (signed in as, Sign out, Continue with Google) and the ride history import (Settings > Sync). Moved out of js/app.js Nov 17
 // (code-health plan step 4) with no change in behavior. Shared DOM helpers come from js/ui.js; app.js passes app
 // state and its own hooks in through initSettings(). Never import app.js from here. When a change here affects other
-// screens (sign-in, token, data repo, imported rides), call refreshAfterSettings(); never call a screen's renderer.
+// screens (sign-in, sign-out, imported rides), call refreshAfterSettings(); never call a screen's renderer.
 import { DEFAULT_SETTINGS } from './engine/session.js';
 import { TRAINERS, CUSTOM_TRAINER, matchTrainer, trainerFor, trainerFits, cleanRange } from './engine/trainers.js';
-import { GitHubSync } from './sync.js';
 import { logMsg } from './ble/base.js';
 import { ls } from './store.js';
 import { painChoice } from './pain.js';
 import { musicChoice } from './music.js';
 import { countdownChoice } from './countdown.js';
 import { tapChoice } from './sound.js';
-import { authEnabled, authSession, startSignIn, signOut } from './auth.js';
 import { $, $$, esc, toast, fld, placeInk, inkObserver, slideIn } from './ui.js';
+import { accountRow, signInError } from './sync.js';
 
 // from app.js, set by initSettings()
 /** @typedef {import('./types.js').ElementEvent} ElementEvent */
@@ -25,11 +24,10 @@ import { $, $$, esc, toast, fld, placeInk, inkObserver, slideIn } from './ui.js'
 /** @type {Deps['ask']} */ let ask;
 /** @type {Deps['tell']} */ let tell;
 /** @type {Deps['setDevPop']} */ let setDevPop;
-/** @type {Deps['dataRepo']} */ let dataRepo;
+/** @type {Deps['account']} */ let account;
 /** @type {Deps['syncClient']} */ let syncClient;
 /** @type {Deps['syncHint']} */ let syncHint;
-/** @type {Deps['loadCoachData']} */ let loadCoachData;
-/** @type {Deps['syncPending']} */ let syncPending;
+/** @type {Deps['startSignIn']} */ let startSignIn;
 /** @type {Deps['refreshAfterSettings']} */ let refreshAfterSettings;
 /** @type {Deps['leaveData']} */ let leaveData;
 
@@ -159,27 +157,45 @@ function setSetTab(id, animate = false) {
   ls.set('setTab', id);
 }
 
-// GitHub sign-in row at the top of the Sync tab (hidden until AUTH_URL is set in js/auth.js).
-export function renderSignIn(msg = '') {
-  const el = $('#gh-signin');
-  el.classList.toggle('hidden', !authEnabled());
-  if (!authEnabled()) return;
-  const s = authSession();
-  el.innerHTML = s
-    ? `<span>Signed in as <b>${esc(s.login || 'GitHub user')}</b></span> <button class="ghost small" id="btn-gh-out">Sign out</button>${msg ? ` <span class="muted">${esc(msg)}</span>` : ''}`
-    : `<button class="primary small" id="btn-gh-in">Sign in with GitHub</button> <span class="muted">${esc(msg || 'Once per browser, about twice a year.')}</span>`;
-  if ($('#btn-gh-in')) $('#btn-gh-in').onclick = startSignIn;
-  if ($('#btn-gh-out')) $('#btn-gh-out').onclick = async () => {
-    // a pasted token keeps access to rodillo-data, so nothing is wiped then
-    if (await leaveData(signOut, !!ls.get('sync', {}).token)) renderSignIn('Signed out on this browser');
+/**
+ * Back from Continue with Google: `?signin=done` or `?signin=failed&error=<code>` (what startSignIn() asked for), taken
+ * off the address bar. Null when this load isn't a return from Google.
+ * @returns {{ error?: string, message?: string } | null}
+ */
+export function takeSignIn() {
+  const q = new URLSearchParams(location.search);
+  const how = q.get('signin');
+  if (!how) return null;
+  const error = how === 'done' ? '' : q.get('error') || 'unknown';
+  q.delete('signin'); q.delete('error');
+  history.replaceState(null, '', location.pathname + (q.size ? `?${q}` : '') + location.hash);
+  return error ? { error, message: signInError(error) } : {};
+}
+
+// The account row at the top of the Sync tab: signed in as X with Sign out, an ended session with Sign in again, or
+// Continue with Google signed out.
+export function renderAccount(msg = '') {
+  const el = $('#account-row');
+  if (!el) return;
+  const r = accountRow(account());
+  const note = msg || r.note;
+  el.dataset.state = r.state;
+  el.innerHTML = r.state === 'out'
+    ? `<button class="primary small" id="btn-signin">${r.button}</button>${note ? ` <span class="muted">${esc(note)}</span>` : ''}`
+    : `<span>Signed in as <b>${esc(r.who)}</b></span> ${r.state === 'ended' ? `<button class="primary small" id="btn-signin">${r.button}</button> ` : ''}<button class="ghost small" id="btn-signout">Sign out</button>${note ? ` <span class="muted">${esc(note)}</span>` : ''}`;
+  if ($('#btn-signin')) $('#btn-signin').onclick = async (/** @type {ElementEvent} */ e) => {
+    /** @type {HTMLButtonElement} */ (e.target).disabled = true;
+    try { await startSignIn(); } catch (err) { renderAccount(err.message); }
   };
-  $('#token-label').textContent = s ? 'Or use a token (not needed while signed in)' : 'Or paste a token instead';
+  if ($('#btn-signout')) $('#btn-signout').onclick = async () => {
+    if (await leaveData()) renderAccount('Signed out on this browser.');
+  };
 }
 
 /** Wires the Settings panel. Call once from app.js, after its helpers exist. */
 /** @param {Deps} deps */
 export function initSettings(deps) {
-  ({ app, saveSettings, ask, tell, setDevPop, dataRepo, syncClient, syncHint, loadCoachData, syncPending, refreshAfterSettings, leaveData } = deps);
+  ({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData } = deps);
   document.addEventListener('click', (/** @type {ElementEvent} */ e) => {
     const a = /** @type {HTMLElement} */ (e.target.closest('[data-open-settings]'));
     if (!a) return;
@@ -192,47 +208,22 @@ export function initSettings(deps) {
   if (inkObserver) inkObserver.observe($('#set-tabs'));
   $('#btn-settings').onclick = () => {
     renderSettings();
-    const cfg = ls.get('sync', {});
-    /** @type {HTMLInputElement} */ ($('#set-token')).value = cfg.token || '';
-    /** @type {HTMLInputElement} */ ($('#set-repo')).value = dataRepo();
-    $('#token-status').textContent = cfg.token ? 'Token saved' : '';
-    renderSignIn();
+    renderAccount();
     setDevPop(false);
     $('#controls').classList.add('hidden');
     $('#garage').classList.add('hidden');
     $('#settings').classList.remove('hidden');
     setSetTab(ls.get('setTab', 'rider'));
   };
-  $('#btn-token').onclick = async () => {
-    const token = /** @type {HTMLInputElement} */ ($('#set-token')).value.trim();
-    const repo = /** @type {HTMLInputElement} */ ($('#set-repo')).value.trim() || dataRepo();
-    const st = $('#token-status');
-    if (!token) {
-      const signedInGh = authEnabled() && !!authSession();
-      if (ls.get('sync', {}).token && !(await leaveData(() => ls.set('sync', { repo }), signedInGh))) { /** @type {HTMLInputElement} */ ($('#set-token')).value = ls.get('sync', {}).token; return; }
-      ls.set('sync', { repo });
-      if (authEnabled() && authSession()) { st.textContent = 'Saved. Loading...'; await loadCoachData(); st.textContent = app.coachError || `Syncing with ${repo}`; refreshAfterSettings(); return; }
-      st.textContent = 'Sync turned off'; refreshAfterSettings(); return;
-    }
-    st.textContent = 'Testing...';
-    try {
-      await new GitHubSync({ token, repo }).test();
-      ls.set('sync', { token, repo });
-      st.textContent = 'Connected. Syncing past rides...';
-      await syncPending();
-      await loadCoachData();
-      st.textContent = 'Connected and synced';
-    } catch (e) { st.textContent = e.message; }
-  };
   // ------------------------------------------------------------------ history import (Settings > Sync)
-  // Strava / Garmin export or loose activity files -> rides in rodillo-data, in one commit.
+  // Strava / Garmin export or loose activity files -> rides in the account, a few saves (js/api-sync.js pushRides).
   $('#imp-file').onchange = async (/** @type {FieldEvent} */ e) => {
     const files = [...e.target.files];
     e.target.value = '';
     if (!files.length) return;
     const st = $('#imp-status'), btn = $('#imp-btn');
     const gh = syncClient();
-    if (!gh) { tell(`${syncHint()} above first: imported rides go to rodillo-data.`, 'Not connected'); return; }
+    if (!gh) { tell(`${syncHint()} above first: imported rides go to your Rodillo account.`, 'Not signed in'); return; }
     btn.classList.add('busy');
     try {
       const { scanFiles, buildImport, IMPORT_DAYS } = await import('./importer.js');
@@ -254,7 +245,7 @@ export function initSettings(deps) {
       const msg = `${day(docs[0])} to ${day(docs.at(-1))}: ${withPower} with power (TSS at your FTP of ${app.settings.ftp} W)${hrOnly ? `, ${hrOnly} with heart rate only (TSS from heart rate, threshold ${hrCfg.lthr} bpm, resting ${hrCfg.rest})` : ''}.${skipped ? ` Skipped: ${skipped}.` : ''}`;
       st.textContent = '';
       if (!(await ask(msg, { title: `Add ${docs.length} ride${docs.length > 1 ? 's' : ''} to your history?`, ok: 'Import' }))) return;
-      st.textContent = 'Saving to rodillo-data...';
+      st.textContent = 'Saving...';
       const index = await gh.pushRides(docs, `Import ${docs.length} rides (${day(docs[0])} to ${day(docs.at(-1))})`, (a, b) => { st.textContent = `Saving ${a} of ${b}...`; });
       ls.set('remoteIndex', index.rides); ls.set('remoteIndexAt', Date.now());
       st.textContent = `Imported ${docs.length} rides.`;

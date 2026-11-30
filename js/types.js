@@ -288,13 +288,24 @@
  */
 
 /**
+ * @typedef {object} Account Who is signed in on this browser (`rodillo.account`, from GET /api/me; launch session 4).
+ * @property {string} id The server's user id.
+ * @property {string} email
+ * @property {string | null} [name]
+ * @property {string | null} [image]
+ * @property {'admin' | 'rider'} [role]
+ * @property {boolean} [expired] The session ended on its own (a 401): the data is hidden, kept, until a sign-in.
+ */
+/** @typedef {import('./api-sync.js').ApiSync} ApiSync */
+
+/**
  * @typedef {object} LocalRide A recording on this device (IndexedDB `rides`, saveRide() in js/app.js). rides.list() leaves out `samples`.
  * @property {number} id Start time, epoch ms.
  * @property {string} name
  * @property {string} status 'done' | 'interrupted' | ...
  * @property {boolean} demo
  * @property {boolean} synced
- * @property {string} [syncedTo] The data repo it was pushed to (since Nov 25).
+ * @property {string} [syncedTo] The account (user id) it was pushed to (a data repo name Nov 25 to Nov 29, on github.io).
  * @property {number} [syncedAt] When it was pushed, epoch ms (since Nov 25).
  * @property {Sample[]} [samples]
  * @property {any[]} [laps]
@@ -336,7 +347,6 @@
  * @property {Workout[]} [coachWorkouts] rodillo-data coach/workouts.json.
  * @property {MineDoc | null} [mineDoc] rodillo-data workouts/mine.json.
  * @property {string | null} [coachError] Why the coach data didn't load.
- * @property {string | null} [coachNoRepo] The data repo that couldn't be reached.
  * @property {number} [_segI] The desktop ride screen's current segment (js/ride.js).
  * @property {number} [_rpSegI] The phone ride screen's current segment (js/ridephone.js).
  */
@@ -445,7 +455,7 @@
  * @property {Function} numField
  * @property {() => void} saveSettings
  * @property {(text: string, opts?: object) => Promise<boolean>} ask
- * @property {() => any} syncClient
+ * @property {() => ApiSync | null} syncClient The API client while signed in (a Rodillo session), else null.
  * @property {(open: boolean, where?: string) => void} setDevPop
  */
 
@@ -466,7 +476,7 @@
  * @property {AppState} app
  * @property {() => TodayView} view
  * @property {() => boolean} isPhone
- * @property {() => any} syncClient
+ * @property {() => ApiSync | null} syncClient The API client while signed in (a Rodillo session), else null.
  * @property {() => string} syncHint
  * @property {(btn?: Element) => void} startFree
  * @property {(w: Workout, effort?: number, btn?: Element) => void} startWorkout
@@ -520,13 +530,12 @@
  * @property {(text: string, opts?: object) => Promise<boolean>} ask
  * @property {(text: string, title?: string) => Promise<void> | void} tell
  * @property {(open: boolean, where?: string) => void} setDevPop
- * @property {() => string} dataRepo
- * @property {() => any} syncClient
+ * @property {() => Account | null} account Who is signed in on this browser (`rodillo.account`), expired or not.
+ * @property {() => ApiSync | null} syncClient The API client while signed in (a Rodillo session), else null.
  * @property {() => string} syncHint
- * @property {() => any} loadCoachData
- * @property {() => any} syncPending
+ * @property {() => Promise<void>} startSignIn Continue with Google (leaves the page).
  * @property {() => any} refreshAfterSettings
- * @property {(revoke: () => any, keepsAccess?: boolean) => Promise<boolean>} leaveData Signs out / drops the token (`revoke`); false when the rider cancels.
+ * @property {() => Promise<boolean>} leaveData Sign out: sends what's pending, asks, ends the session, forgets this browser; false when the rider cancels.
  */
 
 /**
@@ -551,8 +560,8 @@
  * @property {AppState} app
  * @property {() => ChartLook} look
  * @property {() => Promise<RideRow[]>} trainingRows
- * @property {() => any} syncClient
- * @property {() => string} dataRepo
+ * @property {() => ApiSync | null} syncClient The API client while signed in (a Rodillo session), else null.
+ * @property {() => Account | null} account
  * @property {() => string} syncHint
  * @property {() => any} syncPending
  * @property {() => { done: number, planned: number }} planDone Planned rides done as planned, last 4 weeks.

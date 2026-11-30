@@ -21,7 +21,7 @@ import { dkey, dayDate } from './dates.js';
 /** @type {Deps['look']} */ let look;
 /** @type {Deps['trainingRows']} */ let trainingRows;
 /** @type {Deps['syncClient']} */ let syncClient;
-/** @type {Deps['dataRepo']} */ let dataRepo;
+/** @type {Deps['account']} */ let account;
 /** @type {Deps['syncHint']} */ let syncHint;
 /** @type {Deps['syncPending']} */ let syncPending;
 /** @type {Deps['planDone']} */ let planDone;
@@ -30,7 +30,7 @@ import { dkey, dayDate } from './dates.js';
 
 /** @param {import('./types.js').TrainingDeps} deps */
 export function initTraining(deps) {
-  ({ app, look, trainingRows, syncClient, dataRepo, syncHint, syncPending, planDone, openRide, downloadFit } = deps);
+  ({ app, look, trainingRows, syncClient, account, syncHint, syncPending, planDone, openRide, downloadFit } = deps);
 }
 
 
@@ -214,7 +214,7 @@ export async function renderTraining() {
   const est = ftpEstimate(real);
   const card = (v, l, sub = '', info = '') => `<div class="stat">${info ? infoTip(info, l) : ''}<div class="v">${v}</div><div class="l">${l}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
   const at = ls.get('remoteIndexAt');
-  $('#sync-status').innerHTML = `Synced with <b>${esc(dataRepo())}</b>${at ? `, last checked ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} <button class="ghost small" id="btn-syncnow">Sync now</button>`;
+  $('#sync-status').innerHTML = `Synced as <b>${esc(account()?.email || 'you')}</b>${at ? `, last checked ${new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} <button class="ghost small" id="btn-syncnow">Sync now</button>`;
   if ($('#btn-syncnow')) $('#btn-syncnow').onclick = () => syncPending();
   $('#training-cards').innerHTML = [
     card(ld.fitness, 'Fitness (CTL)', '', LOAD_INFO.ctl), card(ld.fatigue, 'Fatigue (ATL)', '', LOAD_INFO.atl),

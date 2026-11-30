@@ -3,7 +3,8 @@
 The Rodillo backend: one Cloudflare Worker (`rodillo-api`, at https://rodillo-api.zrf7ypndrs.workers.dev until the
 cutover) with D1 and R2. Built in launch session 1: sign-in with Google through Better Auth, invite-only sign-up,
 the /join page. Session 2: the admin role, the /admin invite page, and the app itself served from this Worker.
-Session 3: the data API (rides, plan, workouts, notes; `API.md`). Plan and handoff notes: the "Rodillo: public launch
+Session 3: the data API (rides, plan, workouts, notes; `API.md`). Session 4: bike photos, and the app on this
+Worker reads and writes everything through the API (`js/api-sync.js`). Plan and handoff notes: the "Rodillo: public launch
 plan" doc in the claude.ai project.
 
 ## Commands (in server/)
@@ -28,7 +29,8 @@ plan" doc in the claude.ai project.
 - `src/admin.js` roles and the invite endpoints (POST only, same origin, JSON): `/api/admin/invites` (list),
   `/invites/create` `{ email?, days? }`, `/invites/revoke` `{ code }`. `src/pages.js` the /admin and "not allowed"
   pages. Browser side: `public/admin.js`, words in `public/admin-view.js` (pure, tested), `public/admin.css`.
-- `src/data.js` the data API (`/api/me`, `/api/rides*`, `/api/plan`, `/api/workouts`, `/api/mine`, `/api/notes`):
+- `src/data.js` the data API (`/api/me`, `/api/rides*`, `/api/plan`, `/api/workouts`, `/api/mine`, `/api/notes`,
+  `/api/garage/<model>`):
   routes, D1 and R2. `src/summary.js` checks ride files and works out their summaries with the app's js/stats.js
   (pure). `src/limits.js` request limits, `src/types.js` the API's shapes. Endpoints, rules and the GitHubSync map:
   `API.md`. `types/app-shims.d.ts` lets the Worker's typecheck follow js/stats.js into js/types.js.
@@ -83,3 +85,15 @@ plan" doc in the claude.ai project.
   entry on the ride's row; settings stay inside the plan; plan, workouts, mine and notes are versioned docs.
 - **Limits from measured CPU**: about 12 ms per MB of ride JSON, so batches are 256 KB / 10 rides and one ride alone
   up to 384 KB; the client reads them from `/api/me`.
+
+## Decisions (session 4, Nov 29, 2026)
+- **The app's client is `js/api-sync.js`** (`ApiSync`, GitHubSync's interface): same-origin fetches, the session
+  cookie, no tokens. server/test/worker.mjs runs it against this Worker (plan 409 retry on the returned doc, an import
+  packed within the limits and repacked after a 413, photos, sign-out then 401), and test/fake-api.mjs answers the
+  app's smoke, two-device and visual tests the same way.
+- **Bike photos in R2** at `<user id>/garage/<model>.webp` (`GET` / `POST /api/garage/<model>`): WebP only, 256 KB at
+  most (`photoBytes`), base64 inside the usual JSON POST so writes keep one shape and one refusal path. The app only
+  reads them; session 7's import writes Agustín's two.
+- **Signed in = a Rodillo session**, learned from `/api/me` and kept on the device as `rodillo.account`, so the app
+  draws before the network answers. A 401 marks it ended (nothing wiped, "Sign in again"); Sign out ends the session
+  here (`POST /api/auth/sign-out`) and then wipes the browser.

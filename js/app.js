@@ -10,7 +10,8 @@ import { flatten, parseZwo } from './engine/workout.js';
 import { encodeActivity } from './fit.js';
 import { buildRide, powerCurve, ftpFromRide } from './stats.js';
 import { ZONES, zoneOf } from './zones.js';
-import { GitHubSync, DEFAULT_REPO, PLAN_PATH, WORKOUTS_PATH, rideSources, syncedToPrune, deleteScope, deletedElsewhere } from './sync.js';
+import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange } from './sync.js';
+import { ApiSync, PLAN_PATH, WORKOUTS_PATH } from './api-sync.js';
 import { reconcile, applyPending } from './settings-sync.js';
 import { ls, rides, docs } from './store.js';
 import { dkey, dayDate } from './dates.js';
@@ -18,7 +19,7 @@ import { rideSegs, pageHtml, chartSvg, tipHtml, selHtml, stepSeg, samplesFromDoc
 import { MINE_PATH, emptyMine, applyMinePending, mineView } from './mine.js';
 import { initBuilder, openBuilder, builderOpen } from './builder.js';
 import { initGarage, openGarage, openGearing, dtSpec, forgetBikePhotos } from './garage.js';
-import { initSettings, numField, detectTrainer, shiftLine, renderSignIn } from './settings.js';
+import { initSettings, numField, detectTrainer, shiftLine, renderAccount, takeSignIn } from './settings.js';
 import { initTraining, renderTraining } from './training.js';
 import { initLibrary, renderLibrary, setWoKind, refreshGradeRanges, cutClimb, gradeBand } from './library.js';
 import { initToday, renderHero, renderWeek, renderCalendar, refreshPlanViews, trainingRows, planDone, BIKE_ICO } from './today.js';
@@ -27,7 +28,6 @@ import { profileSvg } from './profile.js';
 import { initRidePhone, renderPhone, sizePhoneChart } from './ridephone.js';
 import { initControls, onButton, onRelease, focusables, applyFocus } from './controls.js';
 import { initRide, renderRide, renderRideStatus, rideClock, sizeChart, slide, slideEnd, rideMsg, rideMsgReset, rideMsgQ, lastTestBest, testStep, testEnded, hideTakeover } from './ride.js';
-import { authEnabled, authSession, authToken, takeSignIn } from './auth.js';
 import { initMusic, syncMusic } from './music.js';
 import { initCountdown, countdownTick, countdownDone, countdownStop, syncCountdown } from './countdown.js';
 import { initSound } from './sound.js';
@@ -252,7 +252,7 @@ async function loadLibrary() {
     src.textContent = `${app.baseLibrary.length} workouts from the coach library`;
   } catch {
     app.baseLibrary = [];
-    src.textContent = 'Could not load the coach library (open the app from its GitHub Pages URL).';
+    src.textContent = 'Could not load the coach library. Reload to try again.';
   }
   try { app.basePlan = await (await fetch('plans/current.json', { cache: 'no-cache' })).json(); } catch { app.basePlan = null; }
   app.coachPlan = ls.get('coachPlan', null);
@@ -262,8 +262,9 @@ async function loadLibrary() {
   await loadCoachData();
 }
 
-/** Coach edits (plan + workouts) live in rodillo-data/coach/ and win over the public library. */
+/** The rider's plan and the coach's workouts (the API's plan and workouts docs) win over the public library. */
 async function loadCoachData() {
+  await sessionChecked; // never load (or send settings to) an account this browser hasn't confirmed
   const gh = syncClient();
   if (!gh) return;
   try {
@@ -277,29 +278,24 @@ async function loadCoachData() {
     ls.set('coachPlan', app.coachPlan);
     ls.set('coachWorkouts', app.coachWorkouts);
     app.coachError = null;
-    app.coachNoRepo = null;
     applyLibrary();
     flushMine(gh);
   } catch (e) {
     app.coachError = e.message;
-    app.coachNoRepo = e.noRepo || null;
     logMsg('coach', `could not load coach data: ${e.message}`);
     renderWeek();
   }
 }
 
 /**
- * A friend's own data repo (not Agustín's) with no plan yet: create an empty one, so settings sync has
- * somewhere to go and the home screen doesn't fall back to Agustín's public plan. A repo this sign-in
- * can't reach (GitHub App not installed on it) is reported instead. Never runs on DEFAULT_REPO.
+ * An account with no plan yet: create an empty one, so settings sync has somewhere to go and the home screen doesn't
+ * fall back to the public sample plan. Version 0 creates it; if another device created it first (409) that one is used.
  */
 async function starterPlan(gh) {
-  if (gh.repo.toLowerCase() === DEFAULT_REPO.toLowerCase()) return null;
-  if (!(await gh.api(''))) throw Object.assign(new Error(`can't reach ${gh.repo}`), { noRepo: gh.repo });
   const plan = { name: 'My plan', ftp: app.settings.ftp, days: {} };
-  try { await gh.putJson(PLAN_PATH, plan, 'Start my plan'); }
-  catch (e) { if (e.status !== 409 && e.status !== 422) throw e; return (await gh.getJson(PLAN_PATH))?.json || null; }
-  logMsg('coach', `created ${PLAN_PATH} in ${gh.repo}`);
+  try { await gh.putJson(PLAN_PATH, plan, 'Start my plan', 0); }
+  catch (e) { if (e.status !== 409) throw e; return e.body?.doc || null; }
+  logMsg('coach', 'created a starter plan');
   return plan;
 }
 
@@ -373,7 +369,7 @@ async function declineTestFtp(rideId) {
 }
 
 // ------------------------------------------------------------------ my workouts (built in the app)
-// Stored in rodillo-data workouts/mine.json (see js/mine.js). Changes are shown at once and queued in
+// Stored in the account's mine doc (workouts/mine.json in rodillo-data before, see js/mine.js). Changes show at once, queued in
 // localStorage until they're written, so the builder works offline or signed out.
 async function saveMine(w) { await queueMine(w.id, w); setTab('workouts'); setWoKind('mine', true); }
 async function deleteMine(id) { await queueMine(id, null); }
@@ -382,7 +378,7 @@ async function queueMine(id, w) {
   pend[id] = { w, at: new Date().toISOString() };
   ls.set('minePending', pend);
   applyLibrary();
-  if (!(await flushMine())) toast("Couldn't reach GitHub. Saved here for now; it goes to rodillo-data on the next load.");
+  if (!(await flushMine())) toast("Couldn't reach Rodillo. Saved here for now; it goes up on the next load.");
 }
 let mineFlushing = null;
 async function flushMine(gh = syncClient()) {
@@ -401,7 +397,7 @@ async function flushMine(gh = syncClient()) {
     applyLibrary();
   })();
   try { await mineFlushing; return true; }
-  catch (e) { logMsg('coach', `my workouts not saved to rodillo-data yet: ${e.message}`); return false; }
+  catch (e) { logMsg('coach', `my workouts not saved yet: ${e.message}`); return false; }
   finally { mineFlushing = null; }
 }
 /** Dates from today on where the plan has this workout. */
@@ -415,7 +411,7 @@ function applyLibrary() {
   const lib = (app.baseLibrary || []).map((w) => custom.get(w.id) || w);
   for (const [id, w] of custom) if (!lib.some((x) => x.id === id)) lib.push(w);
   for (const w of ls.get('imported', [])) lib.push(w);
-  // Agustín's own workouts (builder) are private: only with access to rodillo-data (GitHub sign-in or token).
+  // the rider's own workouts (builder) are private: signed in only (a Rodillo session)
   const mine = !signedIn() ? [] : mineView(app.mineDoc, ls.get('minePending', {})).map((w) => ({ ...w, _source: /** @type {'mine'} */ ('mine') }))
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
   app.plan = (signedIn() && app.coachPlan) || app.basePlan || null; // the coach's plan is private: signed out shows the public one
@@ -726,40 +722,72 @@ async function saveRide(status) {
   return ride;
 }
 
-// ------------------------------------------------------------------ GitHub sync
-// GitHub sign-in wins over a pasted token; the token stays as the fallback.
-function syncClient() {
-  const cfg = ls.get('sync', {});
-  const repo = dataRepo();
-  if (authEnabled() && authSession()) return new GitHubSync({ token: authToken, repo });
-  return cfg.token ? new GitHubSync({ token: cfg.token, repo }) : null;
+// ------------------------------------------------------------------ the Rodillo API (js/api-sync.js, launch session 4)
+// Signed in = a Rodillo session (Continue with Google). The session cookie is the server's; this browser learns about
+// it from GET /api/me and keeps the account as `rodillo.account`, so the app can draw before the network answers and
+// works offline. A 401 from any call means the session ended on its own: the account is marked expired, the gate
+// hides everything personal, nothing is wiped (pending rides stay queued) and Settings says "Sign in again".
+const api = new ApiSync({ onSignedOut: () => sessionEnded() });
+/** @returns {import('./types.js').Account | null} */
+const account = () => ls.get('account', null);
+const signedIn = () => { const a = account(); return !!a && !a.expired; };
+/** The API client while signed in, else null: every caller's "may I read or write the rider's data?". */
+function syncClient() { return signedIn() ? api : null; }
+/** Lost access: the builder can't save anymore, close it (unsaved edits are dropped). */
+function closeBuilderNow() { if (builderOpen()) $('#builder').classList.add('hidden'); }
+/** The step a signed-out sentence points to ("... in Settings to see them"): the Sync tab's own button. */
+const syncHint = () => (account()?.expired ? 'Sign in again' : 'Continue with Google');
+let endedRedraw = 0;
+function sessionEnded() {
+  const a = account();
+  if (!a || a.expired) return;
+  ls.set('account', { ...a, expired: true });
+  logMsg('sync', 'session ended: kept everything here, sign in again in Settings');
+  clearTimeout(endedRedraw);
+  endedRedraw = setTimeout(() => { refreshAfterSettings(); renderAccount(); }, 0); // after the failing call unwinds
 }
 /**
- * The data repo this browser syncs with: the one typed in Settings > Sync, else the signed-in user's own
- * <login>/rodillo-data (so a friend who signs in gets their own repo with nothing to type), else Agustín's.
- * A saved DEFAULT_REPO doesn't stick to someone else's sign-in.
+ * Who this browser is signed in as, from the server, once per load (`sessionChecked`): a new or returning account is
+ * kept; another account's data on this browser goes first (asked about when some of it never reached the server). 401
+ * marks a kept account expired (onSignedOut); offline keeps what this browser knew.
  */
-function dataRepo() {
-  const cfg = ls.get('sync', {});
-  const s = authEnabled() ? authSession() : null;
-  const own = s?.login ? `${s.login}/rodillo-data` : null;
-  if (cfg.repo && !(own && cfg.repo.toLowerCase() === DEFAULT_REPO.toLowerCase())) return cfg.repo;
-  return own || cfg.repo || DEFAULT_REPO;
+async function checkSession() {
+  let me;
+  try { me = await api.me(); } catch (e) { if (e.status !== 401) logMsg('sync', `account check failed: ${e.message}`); return; }
+  const here = account(), change = accountChange(here, me.user);
+  if (change === 'other' && !(await switchAccount(here, me.user))) return;
+  ls.set('account', { ...me.user, role: me.role });
+  if (change !== 'same' || here?.expired) { refreshAfterSettings(); renderAccount(); }
 }
-const signedIn = () => !!syncClient();
-/** Lost access to rodillo-data: the builder can't save anymore, close it (unsaved edits are dropped). */
-function closeBuilderNow() { if (builderOpen()) $('#builder').classList.add('hidden'); }
-const syncHint = () => (authEnabled() ? 'Sign in with GitHub' : 'Add your GitHub token');
+/** Someone else signed in on a browser that has another account's data: forget it first. False = keep it, sign out. */
+async function switchAccount(here, user) {
+  const left = await unsentHere();
+  if (left && !(await ask(`${left} from ${here.email} on this browser never reached Rodillo. Continuing as ${user.email} deletes them from here.`,
+    { title: 'Switch accounts?', ok: 'Continue and delete', danger: true }))) {
+    await api.signOut().catch(() => {});
+    ls.set('account', { ...here, expired: true });
+    refreshAfterSettings();
+    return false;
+  }
+  await forgetHere();
+  return true;
+}
+const sessionChecked = checkSession();
+/** Continue with Google: back to this page, where Settings > Sync shows how it went (takeSignIn). */
+async function startSignIn() {
+  const here = location.pathname;
+  location.href = await api.signInUrl(`${here}?signin=done`, `${here}?signin=failed`);
+}
 
 async function syncRide(ride) {
   const gh = syncClient();
   const say = (state, text) => doneSync(ride, state, text);
   if (ride.demo || !gh) return false;
   try {
-    say('busy', 'Syncing to rodillo-data');
+    say('busy', 'Syncing');
     const doc = { ...rideDoc(ride), laps: ride.laps };
     const index = await gh.pushRide(doc);
-    Object.assign(ride, { synced: true, syncedTo: gh.repo, syncedAt: Date.now() });
+    Object.assign(ride, { synced: true, syncedTo: account()?.id, syncedAt: Date.now() });
     if (!ride.discarded) await rides.put(ride);
     ls.set('remoteIndex', index.rides);
     say('ok', 'Synced. Your coach can see it.');
@@ -772,6 +800,7 @@ async function syncRide(ride) {
 }
 
 async function syncPending() {
+  await sessionChecked;
   const gh = syncClient();
   if (!gh) return;
   for (const id of ls.get('pendingDeletes', [])) {
@@ -796,7 +825,7 @@ async function refreshRemoteIndex() {
     const r = await gh.getJson('index.json');
     const list = r?.json?.rides;
     ls.set('remoteIndex', list || []); ls.set('remoteIndexAt', Date.now());
-    if (list?.length) await dropDeletedElsewhere(list.map((x) => x.id), gh.repo); // an empty or missing index proves nothing
+    if (list?.length) await dropDeletedElsewhere(list.map((x) => x.id), account()?.id); // an empty or missing index proves nothing
   } catch (e) { logMsg('sync', `index fetch failed: ${e.message}`); }
   if (app.tab === 'training') renderTraining();
   refreshPlanViews();
@@ -832,7 +861,7 @@ async function openRide(id, done = null) {
   try {
     const got = await loadRideDoc(id);
     if (rd.id !== id || app.screen !== 'ridepage') return;
-    if (!got) { $('#rd').innerHTML = shell(`This ride's details are in rodillo-data. ${syncHint()} in <a href="#" data-open-settings="sync">Settings</a> to see them on this device.`); return; }
+    if (!got) { $('#rd').innerHTML = shell(`This ride's details are in your Rodillo account. ${syncHint()} in <a href="#" data-open-settings="sync">Settings</a> to see them on this device.`); return; }
     Object.assign(rd, got);
     renderRidePage();
   } catch (e) {
@@ -841,8 +870,8 @@ async function openRide(id, done = null) {
 }
 
 /**
- * Where a ride comes from: an unsynced ride from this device's recording; a synced one from rodillo-data (fresh on
- * every open, so a fix made in the repo shows), then the cached copy (offline), then the recording. `rideSources()`.
+ * Where a ride comes from: an unsynced ride from this device's recording; a synced one from the server (fresh on
+ * every open, so a fix made there shows), then the cached copy (offline), then the recording. `rideSources()`.
  */
 async function loadRideDoc(id) {
   let row = null, full = null;
@@ -871,15 +900,15 @@ async function loadRideDoc(id) {
 }
 
 /** Drop this device's recordings of rides deleted on another device (`deletedElsewhere()`), given a fresh index. */
-async function dropDeletedElsewhere(remoteIds, repo) {
+async function dropDeletedElsewhere(remoteIds, who) {
   try {
-    const ids = deletedElsewhere(await rides.list(), remoteIds, repo);
+    const ids = deletedElsewhere(await rides.list(), remoteIds, who);
     for (const k of ids) await rides.del(k);
     if (ids.length) logMsg('sync', `removed ${ids.length} ride${ids.length > 1 ? 's' : ''} deleted on another device`);
   } catch (e) { logMsg('sync', `deleted elsewhere: ${e.message}`); }
 }
 
-/** Drop full recordings of rides rodillo-data has had for a few days (`syncedToPrune()`); the repo copy is the ride. */
+/** Drop full recordings of rides the server has had for a few days (`syncedToPrune()`); its copy is the ride. */
 async function pruneSynced() {
   try {
     const ids = syncedToPrune(await rides.list(), ls.get('remoteIndex', []).map((r) => r.id));
@@ -898,14 +927,14 @@ function closeRide() {
 
 // ------------------------------------------------------------------ end of ride: the ride page with a "done" bar
 // The ride is already saved on this device (saveRide) and starts syncing right away. Done goes home;
-// Discard deletes it here and, if it already reached rodillo-data, there too (queued when offline).
+// Discard deletes it here and, if it already reached the server, there too (queued when offline).
 function openDone(ride) {
   const st = ride.summary;
   const found = ride.demo ? null : ftpFromRide(st);
   const cur = app.settings.ftp;
   const gh = syncClient();
   const sync = ride.demo ? { state: 'off', text: 'Demo ride: not added to your history' }
-    : gh ? { state: 'busy', text: 'Syncing to rodillo-data' }
+    : gh ? { state: 'busy', text: 'Syncing' }
     : { state: 'off', text: `Kept on this device. ${syncHint()} in Settings to sync it.` };
   const done = {
     ride, sync, demo: ride.demo,
@@ -931,7 +960,7 @@ function doneDiscard() {
 
 /**
  * Deletes one ride everywhere after asking (the done page's Discard and the ride page's Delete): this device's recording
- * and cached copy, then rodillo-data when `deleteScope()` says it's there. The id goes into pendingDeletes first, so the
+ * and cached copy, then the server's when `deleteScope()` says it's there. The id goes into pendingDeletes first, so the
  * lists drop it right away and an offline delete retries in `syncPending()`. `wait`: a push still in flight lands first.
  * @param {{ id: string, local?: LocalRide | null, demo?: boolean, pushing?: boolean, wait?: Promise<any>, title: string, ok: string, said: string }} o
  */
@@ -1252,25 +1281,26 @@ document.addEventListener('click', (/** @type {ElementEvent} */ e) => {
 });
 // ---- Training tab: js/training.js
 try { localStorage.removeItem('rodillo.whoop'); } catch { /* WHOOP left the app Nov 28: the old cache goes */ }
-initTraining({ app, look: chartLook, trainingRows, syncClient, dataRepo, syncHint, syncPending, planDone: () => planDone(new Date(), todayView()), openRide, downloadFit });
+initTraining({ app, look: chartLook, trainingRows, syncClient, account, syncHint, syncPending, planDone: () => planDone(new Date(), todayView()), openRide, downloadFit });
 // ---- Settings panel (Rider / Ride / Road feel / Trainer / Sync): js/settings.js
 /**
- * Settings changed what other screens show: who is signed in, the token or data repo (Mine workouts, the plan and its source
- * line on Today), or rides imported into the history. Settings calls only this, so it doesn't know which screens exist.
+ * Settings changed what other screens show: who is signed in (Mine workouts, the plan and its source line on Today), or
+ * rides imported into the history. Settings calls only this, so it doesn't know which screens exist.
  */
 function refreshAfterSettings() {
-  if (!signedIn()) closeBuilderNow(); // Mine workouts need rodillo-data
+  if (!signedIn()) closeBuilderNow(); // Mine workouts need a session
   renderHero(); // the plan source line, right away
   applyLibrary(); // the library (Mine), then Today, Next days and Calendar through refreshPlanViews()
   if (app.tab === 'training') renderTraining();
 }
 
-// ---- leaving rodillo-data on this browser (Sign out, or the token cleared): nothing private stays behind
-// Everything that came from rodillo-data or is the rider's own: ride history, the coach's plan and workouts, Mine,
-// the old WHOOP cache (WHOOP left the app Nov 28), settings (they live in the plan and come back on the next sign-in), bike photos, ride files.
-const PRIVATE_KEYS = ['remoteIndex', 'remoteIndexAt', 'coachPlan', 'coachWorkouts', 'mineDoc', 'minePending', 'whoop',
+// ---- signing out on this browser: nothing private stays behind
+// Everything that came from the account or is the rider's own: who is signed in, ride history, the plan and the coach's
+// workouts, Mine, the old WHOOP cache (WHOOP left the app Nov 28), settings (they live in the plan and come back on
+// the next sign-in), bike photos, ride files.
+const PRIVATE_KEYS = ['account', 'remoteIndex', 'remoteIndexAt', 'coachPlan', 'coachWorkouts', 'mineDoc', 'minePending', 'whoop',
   'settingsBase', 'settingsPending', 'pendingDeletes', 'garagePhotos'];
-/** What this browser has that never reached rodillo-data, as words for the question ('' = nothing). */
+/** What this browser has that never reached the server, as words for the question ('' = nothing). */
 async function unsentHere() {
   let n = 0;
   try { n = (await rides.list()).filter((r) => !r.demo && !r.synced && (r.status === 'done' || r.status === 'inprogress')).length; } catch { /* no idb */ }
@@ -1279,18 +1309,17 @@ async function unsentHere() {
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || '';
 }
 /**
- * Called by Settings before it signs out or clears the token. `keepsAccess` = another way in stays (a token after
- * GitHub sign-out, or the reverse): then nothing is wiped. Otherwise sends what's pending, asks before deleting
- * anything that still didn't make it, runs `revoke`, and wipes this browser. False = the rider cancelled.
+ * Sign out (Settings > Sync): sends what's pending while the session still works, asks before deleting anything that
+ * still didn't make it, ends the session on the server, and wipes this browser. False = the rider cancelled. With a
+ * session that already ended nothing can be sent, so the question covers everything unsent.
  */
-async function leaveData(revoke, keepsAccess) {
-  if (keepsAccess) { revoke(); refreshAfterSettings(); return true; }
+async function leaveData() {
   const gh = syncClient();
   if (gh) { await syncPending(); await flushSettings(gh); await flushMine(gh); }
   const left = await unsentHere();
-  if (left && !(await ask(`${left} on this browser haven't reached rodillo-data yet. Signing out deletes them from here.`,
+  if (left && !(await ask(`${left} on this browser haven't reached Rodillo yet. Signing out deletes them from here.`,
     { title: 'Sign out anyway?', ok: 'Sign out and delete', danger: true }))) return false;
-  revoke();
+  try { await api.signOut(); } catch (e) { logMsg('sync', `sign-out on the server: ${e.message}`); } // offline: still forget here
   await forgetHere();
   refreshAfterSettings();
   return true;
@@ -1298,7 +1327,7 @@ async function leaveData(revoke, keepsAccess) {
 async function forgetHere() {
   for (const k of PRIVATE_KEYS) localStorage.removeItem(`rodillo.${k}`);
   try { await rides.clear(); await docs.clear(); } catch (e) { logMsg('app', `could not clear rides: ${e.message}`); }
-  Object.assign(app, { coachPlan: null, coachWorkouts: [], mineDoc: null, rows: [], coachError: null, coachNoRepo: null });
+  Object.assign(app, { coachPlan: null, coachWorkouts: [], mineDoc: null, rows: [], coachError: null });
   forgetBikePhotos();
   if (!(app.session && !app.session.finished)) { // mid-ride the ride keeps its settings; the next load starts clean
     app.settings = { ...DEFAULT_SETTINGS };
@@ -1306,7 +1335,7 @@ async function forgetHere() {
   }
   logMsg('sync', 'signed out: private data removed from this browser');
 }
-initSettings({ app, saveSettings, ask, tell, setDevPop, dataRepo, syncClient, syncHint, loadCoachData, syncPending, refreshAfterSettings, leaveData });
+initSettings({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData });
 initMusic({ app, makeAudio: () => new AudioContext() });
 initCountdown({ app, makeAudio: () => new AudioContext() });
 // tap sounds on the home screens, phone haptics (js/sound.js); ?hx=1 = the iPhone label overlays, for the smoke test
@@ -1406,13 +1435,13 @@ window.addEventListener('beforeunload', (e) => {
 
 $("#build-id").textContent = `build ${BUILD}`;
 {
-  // Back from GitHub sign-in: open Settings on Sync so the result is visible, then sync as usual below.
+  // Back from Continue with Google: open Settings on Sync so the result is visible, then sync as usual below.
   const back = takeSignIn();
   if (back) {
     ls.set('setTab', 'sync');
     $('#btn-settings').click();
-    renderSignIn(back.error || 'Connected');
     if (back.error) logMsg('sync', `sign-in failed: ${back.error}`);
+    sessionChecked.then(() => renderAccount(back.error ? back.message : signedIn() ? 'Signed in' : ''));
   }
 }
 renderDevices();
