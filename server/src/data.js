@@ -9,6 +9,8 @@
 //   POST /api/rides/delete  { ids }      -> index
 //   GET  /api/<doc>                      { version, doc }   doc: plan | workouts | mine | notes
 //   POST /api/<doc>         { version, doc }  -> { version } | 409 { error: 'stale', version, doc }
+//   GET  /api/garage/<model>             a bike photo (WebP, R2 <user id>/garage/<model>.webp), 404 when there is none
+//   POST /api/garage/<model> { image }   base64 WebP, at most LIMITS.photoBytes -> { ok, bytes }
 //
 // Every D1 query carries user_id = the session's user, every R2 key starts with it. Writes are same-origin JSON
 // POSTs (refuseRequest), refused before the session is looked at. Bodies are read with a byte limit before parsing.
@@ -26,7 +28,10 @@ import { RIDE_ID, prepareRides } from './summary.js';
 const DOC_PATHS = { '/api/plan': 'plan', '/api/workouts': 'workouts', '/api/mine': 'mine', '/api/notes': 'notes' };
 
 /** Paths this module answers (src/index.js sends them here). */
-export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|plan|workouts|mine|notes)$/;
+export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes)$/;
+
+/** A bike model id (js/engine/garage.js BIKE_MODELS keys, e.g. canyon-lux-trail-cf-7): the R2 key's last part. */
+export const MODEL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /**
  * What a request asks for, or why it's refused. Pure.
@@ -45,6 +50,11 @@ export function routeOf(method, path) {
     try { id = decodeURIComponent(path.slice('/api/rides/'.length)); } catch { /* a broken %-escape: no such ride */ }
     if (!RIDE_ID.test(id)) return { status: 404, error: 'not_found' };
     r = { op: 'ride', kind: 'read', id };
+  } else if (path.startsWith('/api/garage/')) {
+    let model = '';
+    try { model = decodeURIComponent(path.slice('/api/garage/'.length)); } catch { /* a broken %-escape: no such photo */ }
+    if (!MODEL_ID.test(model)) return { status: 404, error: 'not_found' };
+    r = method === 'POST' ? { op: 'putPhoto', kind: 'write', model } : { op: 'photo', kind: 'read', model };
   } else if (DOC_PATHS[path]) r = method === 'POST' ? { op: 'putDoc', kind: 'write', name: DOC_PATHS[path] } : { op: 'getDoc', kind: 'read', name: DOC_PATHS[path] };
   if (!r) return { status: 404, error: 'not_found' };
   if (r.kind === 'read' && method !== 'GET') return { status: 405, error: 'get_only' };
@@ -64,6 +74,31 @@ export function checkDoc(name, doc) {
 
 /** The R2 key of a rider's ride file. Both parts are checked (session user id, RIDE_ID). */
 export const rideKey = (userId, id) => `${userId}/rides/${id}.json`;
+
+/** The R2 key of a rider's bike photo. Both parts are checked (session user id, MODEL_ID). */
+export const photoKey = (userId, model) => `${userId}/garage/${model}.webp`;
+
+/** A WebP file starts RIFF <size> WEBP. @param {Uint8Array} b */
+export const isWebp = (b) => b.length >= 12 && String.fromCharCode(...b.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...b.subarray(8, 12)) === 'WEBP';
+
+/**
+ * A photo upload's body ({ image: base64 }) as bytes, or why it's refused. Pure.
+ * @param {string} text @param {number} max image bytes
+ * @returns {{ bytes: Uint8Array } | { status: number, error: string, why: string }}
+ */
+export function photoFrom(text, max) {
+  let image;
+  try { image = JSON.parse(text)?.image; } catch { image = null; }
+  if (typeof image !== 'string' || !image) return { status: 400, error: 'bad_request', why: 'image: the WebP file, base64' };
+  if (image.length > Math.ceil(max / 3) * 4) return { status: 413, error: 'too_large', why: `a photo is at most ${max} bytes` };
+  let bin;
+  try { bin = atob(image); } catch { return { status: 400, error: 'bad_request', why: 'image is not base64' }; }
+  if (bin.length > max) return { status: 413, error: 'too_large', why: `a photo is at most ${max} bytes` };
+  const bytes = new Uint8Array(bin.length); // a plain loop: Uint8Array.from with a callback is about 15x slower
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (!isWebp(bytes)) return { status: 400, error: 'bad_photo', why: 'a photo is a WebP file' };
+  return { bytes };
+}
 
 /** The index answer, built from stored summary JSON without parsing it. @param {{ summary: string }[]} rows */
 export const indexJson = (rows) => `{"version":1,"rides":[${rows.map((r) => r.summary).join(',')}]}`;
@@ -190,6 +225,23 @@ async function putDoc(req, env, uid, name, now) {
   return raw(cur ? `{"error":"stale","version":${Number(cur.version)},"doc":${cur.body}}` : '{"error":"stale","version":0,"doc":null}', 409);
 }
 
+/** @param {Env} env @param {string} uid @param {string} model */
+async function photo(env, uid, model) {
+  const obj = await env.RIDES.get(photoKey(uid, model));
+  if (!obj) return json({ error: 'not_found' }, 404);
+  return new Response(obj.body, { headers: { 'content-type': 'image/webp', 'cache-control': 'private, no-store' } });
+}
+
+/** @param {Request} req @param {Env} env @param {string} uid @param {string} model */
+async function putPhoto(req, env, uid, model) {
+  const text = await readBody(req, Math.ceil(LIMITS.photoBytes / 3) * 4 + 1024);
+  if (text == null) return tooLarge(`a photo is at most ${LIMITS.photoBytes} bytes`);
+  const p = photoFrom(text, LIMITS.photoBytes);
+  if (!('bytes' in p)) return p.status === 413 ? tooLarge(p.why) : json({ error: p.error, why: p.why }, p.status);
+  await env.RIDES.put(photoKey(uid, model), p.bytes, { httpMetadata: { contentType: 'image/webp' } });
+  return json({ ok: true, bytes: p.bytes.byteLength });
+}
+
 /**
  * Handles the data paths (DATA_PATH). The caller has already made sure the secrets exist.
  * @param {Request} req @param {Env} env
@@ -222,6 +274,8 @@ export async function dataApi(req, env, { getSession, now = Date.now }) {
     case 'save': return saveRides(req, env, uid, now());
     case 'delete': return deleteRides(req, env, uid);
     case 'getDoc': return getDoc(env, uid, route.name);
+    case 'photo': return photo(env, uid, route.model);
+    case 'putPhoto': return putPhoto(req, env, uid, route.model);
     default: return putDoc(req, env, uid, route.name, now());
   }
 }

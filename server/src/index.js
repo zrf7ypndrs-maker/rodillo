@@ -6,7 +6,7 @@
 //   GET /api/invite     ?code=  -> { status, bound }  what /join shows before Google (counts failed tries)
 //   GET /api/health     -> { ok: true, missing: [secret names not set yet] }
 //   /api/admin/*        invite admin, admins only, same-origin POSTs only (src/admin.js)
-//   /api/me, /api/rides*, /api/plan, /api/workouts, /api/mine, /api/notes
+//   /api/me, /api/rides*, /api/garage/*, /api/plan, /api/workouts, /api/mine, /api/notes
 //                       the rider's own data, signed in only; reads GET, writes same-origin POSTs (src/data.js,
 //                       server/API.md)
 //   GET /admin          the admin page for an admin, a plain "not allowed" page for everyone else (src/pages.js)

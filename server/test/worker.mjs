@@ -1,12 +1,12 @@
 // The Worker end to end, on the real bundle in workerd (test/harness.mjs): local D1 and R2, fake Google. The invite
-// gate (session 1), admin (session 2), the data API (session 3).
+// gate (session 1), admin (session 2), the data API (session 3), bike photos (session 4).
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { betterAuth } from 'better-auth';
 import { BASE, Jar, STAMP, TEST_ENV, startWorker } from './harness.mjs';
 import { MAX_FAILED, createInvite } from '../src/invites.js';
 import { authOptions } from '../src/auth.js';
-import { dataApi } from '../src/data.js';
+import { dataApi, photoFrom } from '../src/data.js';
 import { LIMITS } from '../src/limits.js';
 import { prepareRides } from '../src/summary.js';
 import { schemaDrift } from '../tools/auth-schema.mjs';
@@ -696,6 +696,49 @@ test('data API: writes are same-origin JSON POSTs only, even signed in; reads ar
   assert.equal((await w.db.prepare('SELECT COUNT(*) AS n FROM docs WHERE user_id = ?1').bind(a.id).first()).n, 0);
 });
 
+// ------------------------------------------------------------------ bike photos (session 4)
+
+/** A small WebP file (RIFF header, VP8L chunk) padded to `size` bytes. */
+function webp(size = 2048, fill = 7) {
+  const b = new Uint8Array(size).fill(fill);
+  b.set([...'RIFF'].map((c) => c.charCodeAt(0)), 0);
+  new DataView(b.buffer).setUint32(4, size - 8, true);
+  b.set([...'WEBPVP8L'].map((c) => c.charCodeAt(0)), 8);
+  return b;
+}
+const b64 = (bytes) => Buffer.from(bytes).toString('base64');
+
+test('bike photos: a rider stores and reads their own, another rider gets 404, WebP only, size limit', async () => {
+  const a = await account('rider');
+  const b = await account('rider');
+  const model = 'canyon-lux-trail-cf-7';
+  assert.deepEqual(await api(`/garage/${model}`, { jar: a.jar }).then((r) => [r.status, r.body]), [404, { error: 'not_found' }], 'none yet');
+  const img = webp(80 * 1024);
+  const put = await api(`/garage/${model}`, { jar: a.jar, body: { image: b64(img) } });
+  assert.deepEqual([put.status, put.body], [200, { ok: true, bytes: img.length }]);
+  const res = await w.request(`/api/garage/${model}`, { jar: a.jar });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'image/webp');
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), img);
+  assert.deepEqual(await r2Keys(a.id), [`${a.id}/garage/${model}.webp`]);
+  assert.equal((await api(`/garage/${model}`, { jar: b.jar })).status, 404, "another rider's photo is 404");
+  assert.equal((await api(`/garage/${model}`)).status, 401, 'signed out');
+  assert.equal((await api(`/garage/${model}`, { body: { image: b64(img) } })).status, 401);
+
+  const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  assert.deepEqual(await api('/garage/x', { jar: a.jar, body: { image: b64(png) } }).then((r) => [r.status, r.body.error]), [400, 'bad_photo']);
+  assert.equal((await api('/garage/x', { jar: a.jar, body: { image: '%%%' } })).status, 400);
+  assert.equal((await api('/garage/x', { jar: a.jar, body: {} })).status, 400);
+  const over = await api('/garage/x', { jar: a.jar, body: { image: b64(webp(LIMITS.photoBytes + 1)) } });
+  assert.deepEqual([over.status, over.body.error, over.body.limits], [413, 'too_large', LIMITS]);
+  assert.equal((await api('/garage/x', { jar: a.jar, body: { image: b64(webp(LIMITS.photoBytes)) } })).status, 200, 'exactly at the limit');
+  for (const bad of ['/garage/', '/garage/Upper', '/garage/a%2Fb', '/garage/..', '/garage/%E0%A4%A']) assert.equal((await api(bad, { jar: a.jar })).status, 404, bad);
+  assert.equal((await api(`/garage/${model}`, { jar: a.jar, body: { image: b64(img) }, origin: 'https://evil.example' })).status, 403, 'same-origin writes only');
+  assert.equal((await api(`/garage/${model}`, { jar: a.jar, body: { image: b64(img) }, headers: { 'content-type': 'text/plain' } })).status, 415);
+  assert.equal((await api(`/garage/${model}`, { jar: a.jar, method: 'DELETE' })).status, 405);
+});
+
 /** Median CPU milliseconds of fn over runs (after warming up), and the first, cold run. */
 function cpuMs(fn, runs = 25) {
   const one = () => { const t = process.cpuUsage(); fn(); const c = process.cpuUsage(t); return (c.user + c.system) / 1000; };
@@ -723,6 +766,13 @@ test('data API: a 1-hour ride saves well under the free plan\'s 10 ms of CPU, an
   assert.ok(one.median < 3, `1-hour ride: ${one.median} ms`);
   assert.ok(full.median < 6, `full batch: ${full.median} ms`);
   assert.ok(big.median < 7, `4-hour ride alone: ${big.median} ms`);
+});
+
+test('bike photos: the biggest upload decodes well under the free plan\'s 10 ms of CPU', (t) => {
+  const body = JSON.stringify({ image: b64(webp(LIMITS.photoBytes)) });
+  const c = cpuMs(() => assert.ok('bytes' in photoFrom(body, LIMITS.photoBytes)));
+  t.diagnostic(`photo of ${LIMITS.photoBytes / 1024} KB: ${c.median.toFixed(2)} ms (cold ${c.cold.toFixed(2)})`);
+  assert.ok(c.median < 4, `photo decode: ${c.median} ms`);
 });
 
 /** D1 with a count of the statements run (a batch counts each statement), for the free plan's 50 per request. */
@@ -776,6 +826,7 @@ test('data API: every endpoint stays well under 50 D1 queries per request, sessi
     ['GET /rides/<id>', `/rides/${ten[0].summary.id}`], ['POST /plan create', '/plan', { version: 0, doc: { days: {} } }],
     ['POST /plan stale', '/plan', { version: 7, doc: { days: {} } }], ['GET /plan', '/plan'],
     ['POST /rides/delete (10 ids)', '/rides/delete', { ids: ten.map((r) => r.summary.id) }],
+    ['POST /garage/<model>', '/garage/test-bike', { image: b64(webp(1024)) }], ['GET /garage/<model>', '/garage/test-bike'],
   ];
   const seen = [];
   for (const [name, path, body] of steps) {

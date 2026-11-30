@@ -11,6 +11,7 @@ export const LIMITS = Object.freeze({
   deleteIds: 50, // one DELETE ... IN (...): D1 allows 100 bound values per statement
   docBytes: 512 * 1024,
   notesBytes: 256 * 1024,
+  photoBytes: 256 * 1024, // one bike photo (WebP): today's are 70 to 86 KB; decoding 256 KB of base64 is about 2 ms (test/worker.mjs)
 });
 
 /** Longest power stream accepted: 24 h at 1 Hz. */

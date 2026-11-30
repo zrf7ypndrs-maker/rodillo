@@ -15,6 +15,7 @@
  * @property {number} deleteIds   ids in one delete
  * @property {number} docBytes    plan, workouts, mine
  * @property {number} notesBytes  notes
+ * @property {number} photoBytes  one bike photo, image bytes
  */
 
 /**
@@ -29,10 +30,11 @@
 
 /**
  * @typedef {object} Route What a request asks for (routeOf()).
- * @property {'me' | 'index' | 'ride' | 'save' | 'delete' | 'getDoc' | 'putDoc'} op
+ * @property {'me' | 'index' | 'ride' | 'save' | 'delete' | 'getDoc' | 'putDoc' | 'photo' | 'putPhoto'} op
  * @property {'read' | 'write'} kind
  * @property {string} [id]      ride id (op 'ride')
  * @property {DocName} [name]   doc (ops 'getDoc', 'putDoc')
+ * @property {string} [model]   bike model id (ops 'photo', 'putPhoto')
  */
 
 /** @typedef {{ user: { id: string, email: string, name?: string | null, image?: string | null } }} SessionLike */
