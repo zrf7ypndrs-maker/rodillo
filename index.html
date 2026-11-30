@@ -264,15 +264,22 @@
       <button data-stab="ride" role="tab">Ride</button>
       <button data-stab="road" role="tab">Road feel</button>
       <button data-stab="trainer" role="tab">Trainer</button>
-      <button data-stab="sync" role="tab">Sync</button>
+      <button data-stab="sync" role="tab">Account</button>
     </div>
     <form id="settings-form"></form>
     <div class="settings-form sync-form stab-pane hidden" data-pane="sync">
-      <div class="pane-intro">Training history sync</div>
+      <div class="pane-intro">Your Rodillo account</div>
       <div class="acct-row" id="account-row"></div>
       <div class="pane-intro import-intro">Import ride history</div>
       <div class="help">Adds your last 6 months of rides so fitness, fatigue and form start from real numbers. Get your Strava archive (strava.com &gt; Settings &gt; My Account &gt; Download or delete your account &gt; Request your archive), then choose the zip here. A Garmin Connect export or loose .fit, .gpx and .tcx files work too. Rides already in Rodillo are skipped.</div>
       <div class="sync-actions"><label class="ghost small file-btn" id="imp-btn">Choose export<input type="file" id="imp-file" accept=".zip,.fit,.gz,.gpx,.tcx" multiple hidden></label> <span class="muted" id="imp-status"></span></div>
+      <div class="acct-data" id="acct-data">
+      <div class="pane-intro import-intro">Your data</div>
+      <div class="help">One zip with your plan, settings, coach notes, workouts and every ride, each ride also as a FIT file for Garmin Connect or Strava.</div>
+      <div class="sync-actions"><button class="ghost small" id="btn-export">Export my data</button> <span class="muted" id="exp-status"></span></div>
+      <div class="help">Deletes your rides, plan, notes, workouts and bike photos from Rodillo for good. Coming back needs a new invite.</div>
+      <div class="sync-actions"><button class="ghost small danger" id="btn-delete-account">Delete my account</button></div>
+      </div>
     </div>
   </aside>
 

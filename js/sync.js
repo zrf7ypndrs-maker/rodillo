@@ -84,3 +84,16 @@ export function signInError(code) {
   if (/^invite_/.test(code)) return "This Google account isn't in Rodillo yet. Rodillo is invite-only: open the link in your invite to join.";
   return `Google sign-in didn't finish (${code}). Try again.`;
 }
+
+/** At most one session check per this many ms of tapping (launch session 6: a paused or deleted account notices). */
+export const RECHECK_MS = 30_000;
+
+/**
+ * Whether a tap should ask the server again who is signed in (launch session 6): the admin can pause or delete an
+ * account while the app is open, and a rider should see that on their next tap, not on the next reload. Never mid-ride
+ * (a ride runs without the network), never signed out, at most once per RECHECK_MS. Pure.
+ * @param {{ last: number, now: number, riding: boolean, signedIn: boolean }} st
+ */
+export function shouldRecheck({ last, now, riding, signedIn }) {
+  return signedIn && !riding && now - last >= RECHECK_MS;
+}

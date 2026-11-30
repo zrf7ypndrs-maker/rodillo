@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import {
   needsSetup, clampTo, inRange, bikeChoices, bikeFromPreset, wheelForType, gearingChoices, startAnswers, stepDone, setupSettings,
-  SETUP_STEPS, FTP_RANGE, KG_RANGE, stepLabel,
+  SETUP_STEPS, FTP_RANGE, KG_RANGE, stepLabel, STARTER_STEPS, startPick, starterStepDone, toggleDay, starterChoices,
 } from '../js/setup.js';
+import { BLOCKS, CAPS } from '../js/starter.js';
 import { BIKE_PRESETS } from '../js/engine/bikes.js';
 import { DRIVETRAINS } from '../js/engine/drivetrain.js';
 import { DEFAULT_SETTINGS } from '../js/engine/session.js';
@@ -119,5 +120,34 @@ assert.equal(DEFAULT_SETTINGS.garage, null);
 assert.equal(garageOf(DEFAULT_SETTINGS).length, 0);
 assert.equal(DEFAULT_SETTINGS.setup, '');
 ok('defaults: neutral, empty garage, first-run not done');
+
+// starter block questions (launch session 6): the same panel, its own four steps
+{
+  assert.deepEqual(STARTER_STEPS, ['block', 'days', 'cap', 'start']);
+  assert.equal(stepLabel(1, STARTER_STEPS.length), 'Step 2 of 4');
+  assert.equal(stepLabel(1), `Step 2 of ${SETUP_STEPS.length}`);
+  assert.deepEqual(startPick(null), { block: '', days: [], cap: 0, start: '' });
+  assert.deepEqual(startPick({ starter: { block: 'climbing', start: '2026-11-30', end: '2026-12-27', days: ['Mon', 'Wed', 'Sun', 'Xyz'], maxMinutes: 60, at: '' } }),
+    { block: '', days: [0, 2, 6], cap: 60, start: '' }, 'the last block\'s days and cap come back; the block itself is picked again');
+  assert.equal(startPick({ starter: /** @type {any} */ ({ days: [], maxMinutes: 75 }) }).cap, 0);
+  const p = { block: '', days: [], cap: 0, start: '' };
+  assert.ok(!starterStepDone('block', p) && !starterStepDone('days', p) && !starterStepDone('cap', p) && !starterStepDone('start', p));
+  assert.ok(starterStepDone('block', { ...p, block: 'ftp-builder' }));
+  assert.ok(!starterStepDone('block', { ...p, block: 'nope' }));
+  assert.ok(!starterStepDone('days', { ...p, days: [3] }), 'two days at least');
+  assert.ok(starterStepDone('days', { ...p, days: [3, 5] }));
+  assert.ok(starterStepDone('cap', { ...p, cap: 90 }) && !starterStepDone('cap', { ...p, cap: 30 }));
+  assert.ok(starterStepDone('start', { ...p, start: 'monday' }) && !starterStepDone('start', { ...p, start: 'later' }));
+  assert.deepEqual(toggleDay([4, 0], 2), [0, 2, 4]);
+  assert.deepEqual(toggleDay([0, 2, 4], 2), [0, 4]);
+  assert.deepEqual(starterChoices('block', '2026-11-30')[0].items.map((x) => x.id), Object.keys(BLOCKS));
+  assert.deepEqual(starterChoices('cap', '2026-11-30')[0].items.map((x) => Number(x.id)), CAPS);
+  const starts = starterChoices('start', '2026-11-30')[0].items;
+  assert.deepEqual(starts.map((x) => x.id), ['today', 'monday']);
+  assert.equal(starts[0].line, 'Mon, Nov 30');
+  assert.equal(starts[1].line, 'Mon, Dec 7');
+  for (const step of ['block', 'cap', 'start']) for (const x of starterChoices(step, '2026-11-30')[0].items) assert.ok(!/\u2014/.test(`${x.name} ${x.line}`));
+  ok('starter questions: steps, the last block\'s days and cap, what each step needs, the day toggles, the choices');
+}
 
 console.log(`setup: ${n} tests passed`);

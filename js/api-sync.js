@@ -183,6 +183,27 @@ export class ApiSync {
     throw new Error(`Could not update ${path} after ${TRIES} attempts`);
   }
 
+  /**
+   * A text doc (the coach notes, coach/PROGRAM.md), read-modify-write like updateJson: `fn(text)` returns the new text
+   * ('' when there are no notes yet), run again on the current text after a 409. Returns the text written.
+   * @param {string} path @param {(text: string) => string} fn @param {string} [message]
+   */
+  async updateText(path, fn, message) {
+    const first = await this.getJson(path);
+    let cur = first ? { version: first.sha, doc: first.json } : { version: 0, doc: null };
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const text = fn(typeof cur.doc === 'string' ? cur.doc : '');
+      try {
+        await this.putJson(path, text, message, cur.version);
+        return text;
+      } catch (e) {
+        if (e.status !== 409 || !e.body) throw e;
+        cur = { version: e.body.version || 0, doc: e.body.doc ?? null };
+      }
+    }
+    throw new Error(`Could not update ${path} after ${TRIES} attempts`);
+  }
+
   /** The plan, read-modify-write (settings, FTP, the coach's edits share its version). Throws when there is no plan. */
   updatePlan(fn, message) { return this.updateJson(PLAN_PATH, fn, message, null); }
 
@@ -239,6 +260,12 @@ export class ApiSync {
 
   /** Stores a bike photo (WebP bytes). @param {string} model @param {Uint8Array} bytes */
   putPhoto(model, bytes) { return this.call(`/api/garage/${encodeURIComponent(model)}`, { image: b64(bytes) }); }
+
+  /**
+   * Deletes the account and everything in it on the server (POST /api/account/delete): rides, plan, notes, workouts,
+   * photos, sessions. The admin's account is refused (403 admin_account). Throws with `status` and `body` like `call`.
+   */
+  deleteAccount() { return this.call('/api/account/delete', { confirm: 'DELETE' }); }
 
   /** Ends the session on the server (Better Auth). Signed out already is fine. */
   async signOut() {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { bests, normalizedPower, decoupling, buildRide, loadSeries, weekly, tssByZone, powerCurve, ftpEstimate, ftpFromRide, rideIdFor } from '../js/stats.js';
-import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, accountRow, signInError, afterSignOut, KEEP_SYNCED_DAYS } from '../js/sync.js';
+import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, accountRow, signInError, afterSignOut, shouldRecheck, RECHECK_MS, KEEP_SYNCED_DAYS } from '../js/sync.js';
 import { ApiSync, PLAN_PATH } from '../js/api-sync.js';
 import { fakeApi } from './fake-api.mjs';
 import { flatten } from '../js/engine/workout.js';
@@ -302,7 +302,12 @@ ok(`ride sync: ride file + index, no duplicate (${api.state.calls.length} API ca
   assert.equal(ended.state, 'ended'); assert.equal(ended.button, 'Sign in again'); assert.match(ended.note, /kept until you sign in/);
   assert.match(signInError('invite_missing'), /invite-only/);
   assert.match(signInError('access_denied'), /didn't finish \(access_denied\)/);
-  ok('account: new, same (an ended session back), other; the Sync row in, ended, out; sign-in errors');
+  // a tap checks the session again (paused or deleted while the app is open), at most every RECHECK_MS, never mid-ride
+  assert.equal(shouldRecheck({ last: 0, now: RECHECK_MS, riding: false, signedIn: true }), true);
+  assert.equal(shouldRecheck({ last: 1000, now: 1000 + RECHECK_MS - 1, riding: false, signedIn: true }), false);
+  assert.equal(shouldRecheck({ last: 0, now: 1e9, riding: true, signedIn: true }), false);
+  assert.equal(shouldRecheck({ last: 0, now: 1e9, riding: false, signedIn: false }), false);
+  ok('account: new, same (an ended session back), other; the Sync row in, ended, out; sign-in errors; recheck on a tap');
 }
 
 console.log(`\n${n} stats/sync tests passed`);

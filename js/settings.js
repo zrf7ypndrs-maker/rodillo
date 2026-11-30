@@ -14,6 +14,7 @@ import { countdownChoice } from './countdown.js';
 import { tapChoice } from './sound.js';
 import { $, $$, esc, toast, fld, placeInk, inkObserver, slideIn } from './ui.js';
 import { accountRow, signInError } from './sync.js';
+import { dkey } from './dates.js';
 
 // from app.js, set by initSettings()
 /** @typedef {import('./types.js').ElementEvent} ElementEvent */
@@ -30,6 +31,7 @@ import { accountRow, signInError } from './sync.js';
 /** @type {Deps['startSignIn']} */ let startSignIn;
 /** @type {Deps['refreshAfterSettings']} */ let refreshAfterSettings;
 /** @type {Deps['leaveData']} */ let leaveData;
+/** @type {Deps['deleteAccount']} */ let deleteAccount;
 
 // One tab per section. Number fields: [key, label, step, mult, help, offset].
 // Resting HR for scoring imported rides without power: a typical adult's 60 bpm (launch session 5; was Agustín's own
@@ -191,12 +193,44 @@ export function renderAccount(msg = '') {
   if ($('#btn-signout')) $('#btn-signout').onclick = async () => {
     if (await leaveData()) renderAccount('Signed out on this browser.');
   };
+  $('#acct-data')?.classList.toggle('hidden', r.state !== 'in'); // export and delete need a working session
+}
+
+// ------------------------------------------------------------------ Export my data (Settings > Account, launch session 6)
+// One zip built in this browser (js/account.js): the plan, settings, coach notes, workouts, the ride list, every ride
+// file and each ride as FIT. Only GETs on the server; the zip never goes back up.
+async function exportData() {
+  const gh = syncClient(), st = $('#exp-status'), btn = /** @type {HTMLButtonElement} */ ($('#btn-export'));
+  if (!gh) { tell(`${syncHint()} above first.`, 'Not signed in'); return; }
+  btn.disabled = true;
+  try {
+    const { collectExport, exportZip, exportName } = await import('./account.js');
+    const today = dkey(new Date());
+    st.textContent = 'Reading your data...';
+    const entries = await collectExport(gh, { settings: app.settings, today, email: account()?.email || '', onProgress: (a, b) => { if (b) st.textContent = `Reading ride ${a} of ${b}...`; } });
+    st.textContent = 'Packing...';
+    const bytes = await exportZip(entries);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+    a.download = `${exportName(today)}.zip`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+    st.textContent = `Saved ${exportName(today)}.zip (${(bytes.length / 1048576).toFixed(1)} MB).`;
+  } catch (err) {
+    logMsg('sync', `export failed: ${err.message}`);
+    st.textContent = '';
+    tell(err.status === 401 ? 'Your session ended. Sign in again, then export.' : "Couldn't export. Check your connection and try again.", 'Export failed');
+  } finally { btn.disabled = false; }
 }
 
 /** Wires the Settings panel. Call once from app.js, after its helpers exist. */
 /** @param {Deps} deps */
 export function initSettings(deps) {
-  ({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData } = deps);
+  ({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData, deleteAccount } = deps);
+  $('#btn-export').onclick = () => exportData();
+  $('#btn-delete-account').onclick = () => deleteAccount();
   document.addEventListener('click', (/** @type {ElementEvent} */ e) => {
     const a = /** @type {HTMLElement} */ (e.target.closest('[data-open-settings]'));
     if (!a) return;

@@ -190,6 +190,7 @@
  * @property {number} [maxMinutes] Longest workout the builder allows, minutes.
  * @property {string} [ftpDeclinedAt] When the rider kept the old FTP after a ramp test.
  * @property {string} [setup] 'new' on a plan made for a new rider: first-run setup shows until settings.setup is 'done'.
+ * @property {{ block: string, start: string, end: string, days: string[], maxMinutes: number, at: string }} [starter] The last starter block picked in the app (js/starter.js).
  */
 
 // ------------------------------------------------------------------ rides
@@ -278,6 +279,7 @@
  * @property {IntervalResult[]} intervals
  * @property {Partial<Segment>[]} [segs] Steps as ridden when they differ from the workout (ramp test).
  * @property {Record<string, number[]>} streams power, hr, cadence, grade, speed, target, gear, seg; plan, sent, trim, zp when used.
+ * @property {{ startIdx: number, endIdx: number }[]} [laps] Laps pressed during the ride (indices into the streams).
  */
 
 /**
@@ -459,6 +461,7 @@
  * @property {(workoutId: string) => void} planToday Puts a workout on today in the rider's plan (when today is free).
  * @property {(tab: string) => void} setTab
  * @property {() => void} applyFocus
+ * @property {(c: import('./starter.js').StarterChoices) => Promise<boolean>} startBlock Writes a starter block into the plan and the coach notes; false when it couldn't.
  */
 
 /**
@@ -494,6 +497,7 @@
  * @property {(w: Workout, effort?: number, btn?: Element) => void} startWorkout
  * @property {(id: string) => void} openRide
  * @property {(tab: string) => void} setTab
+ * @property {() => void} openStarter Opens the starter block panel (js/setup.js).
  */
 
 /**
@@ -548,6 +552,7 @@
  * @property {() => Promise<void>} startSignIn Continue with Google (leaves the page).
  * @property {() => any} refreshAfterSettings
  * @property {() => Promise<boolean>} leaveData Sign out: sends what's pending, asks, ends the session, forgets this browser; false when the rider cancels.
+ * @property {() => Promise<boolean>} deleteAccount Delete my account: asks (DELETE typed), deletes on the server, forgets this browser; false when cancelled or refused.
  */
 
 /**

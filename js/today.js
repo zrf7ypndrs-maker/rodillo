@@ -32,11 +32,12 @@ import { $, esc } from './ui.js';
 /** @type {Deps['startWorkout']} */ let startWorkout;
 /** @type {Deps['openRide']} */ let openRide;
 /** @type {Deps['setTab']} */ let setTab;
+/** @type {Deps['openStarter']} */ let openStarter;
 
 /** Wires the Calendar's month buttons. Called once from app.js, where that wiring sat, before anything renders. */
 /** @param {import('./types.js').TodayDeps} deps */
 export function initToday(deps) {
-  ({ app, view, isPhone, syncClient, syncHint, startFree, startWorkout, openRide, setTab } = deps);
+  ({ app, view, isPhone, syncClient, syncHint, startFree, startWorkout, openRide, setTab, openStarter } = deps);
   const shiftMonth = (n) => { const [y, m] = (app.calMonth || dkey(new Date()).slice(0, 7)).split('-').map(Number); const d = new Date(y, m - 1 + n, 1, 12); app.calMonth = dkey(d).slice(0, 7); renderCalendar(); };
   $('#cal-prev').onclick = () => shiftMonth(-1);
   $('#cal-next').onclick = () => shiftMonth(1);
@@ -276,8 +277,8 @@ export function planEmpty(plan, today) {
 
 /**
  * Today's hero with no workout: strength, rest, nothing planned, or (signed in, `planEmpty`) no plan yet with Free
- * ride and the Workouts library. `free` = the Start free ride button. `#hero-starter` is where session 6 puts "Pick a
- * starter block" (empty until then).
+ * ride and the Workouts library. `free` = the Start free ride button. `#hero-starter` holds "Pick a
+ * starter block" (launch session 6, js/setup.js openStarter), so it shows again whenever the plan runs out.
  * @param {DayInfo} today @param {string} date @param {TodayView} v @param {boolean} signedIn @param {string} free
  */
 export function heroOffBody(today, date, v, signedIn, free) {
@@ -290,7 +291,7 @@ export function heroOffBody(today, date, v, signedIn, free) {
           <h2 class="hero-name">No plan yet</h2>
           <p class="hero-desc">Ride free, or pick a workout from the library.</p>
           ${done}
-          <div class="hero-starter" id="hero-starter"></div>
+          <div class="hero-starter" id="hero-starter"><button class="ghost hero-pick" id="hero-pick"><span class="hs-label">Pick a starter block</span></button><span class="hero-pick-note">4 weeks on the days you ride</span></div>
         </div>
         <div class="hero-btns">${free}<button class="ghost hero-lib" id="hero-library"><span class="hs-label">Workouts<span class="wide-only"> library</span></span></button></div>
       </div>`;
@@ -357,6 +358,8 @@ export function renderHero() {
   if (s) s.onclick = () => startWorkout(w, 1, s);
   const lib = $('#hero-library');
   if (lib) lib.onclick = () => setTab('workouts');
+  const pick = $('#hero-pick');
+  if (pick) pick.onclick = () => openStarter();
   if (w) bindProfileHover(el.querySelector('.hero-prof'), w, v.prof);
 }
 

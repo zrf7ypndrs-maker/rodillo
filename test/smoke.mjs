@@ -2367,6 +2367,175 @@ async function newRiderRun() {
   const mine = await page.$$eval('#garage .gar-tile:not(.gone) .gar-name', (ns) => ns.map((x) => x.textContent));
   if (mine.join() !== 'Aluminum trail (140 / 130 mm)') fail(`the new rider's garage: ${mine}`);
   ok(`phone: an empty plan says No plan yet with Free ride and the Workouts library; the garage holds only the rider's bike; none of Agustín's defaults show`);
+
+  // launch session 6: Pick a starter block, by taps. Get fitter on Mon, Wed, Fri at 60 min from next Monday; the FTP is
+  // still the default (first-run picked the ramp test, not ridden yet), so the block opens with a ramp test
+  await page.click('#garage [data-close]');
+  await page.waitForSelector('#garage.hidden', { state: 'attached', timeout: 3000 });
+  await starterBlock(page, { block: 'get-fitter', days: [0, 2, 4], cap: '60', start: 'monday', fail, tap: true });
+  const plan = api.doc('plan');
+  const block = Object.entries(plan.days).filter(([k]) => k >= '2026-11-30').sort();
+  if (block.length !== 12 || block.some(([k]) => ![1, 3, 5].includes(new Date(`${k}T12:00`).getDay()))) fail(`the block's days: ${JSON.stringify(block)}`);
+  if (block[0].join() !== '2026-11-30,ramp-test' || plan.days['2026-11-24'] !== 'ramp-test' || plan.maxMinutes !== 60 || plan.name !== 'Get fitter, 4 weeks') fail(`the block: ${JSON.stringify(plan)}`);
+  const notes = api.doc('notes') || '';
+  if (!/## Their rules[\s\S]*Rides on: Mon, Wed, Fri[\s\S]*## Change log\n- 2026-11-25: Get fitter starter block/.test(notes)) fail(`coach notes: ${notes.slice(0, 300)}`);
+  await page.waitForFunction(() => /Nothing planned/.test(document.querySelector('#today .hero-name')?.textContent || '') && !document.querySelector('#hero-pick'), null, { timeout: 5000 })
+    .catch(async () => fail(`Today after the block: ${await page.textContent('#today .hero-name').catch(() => 'none')}`));
+  await tapOn('#tabs button[data-tab="calendar"]');
+  await page.waitForFunction(() => /Ramp/.test(document.querySelector('.cal-cell[data-day="2026-11-30"]')?.textContent || ''), null, { timeout: 5000 })
+    .catch(() => fail('Calendar does not show the ramp test on Mon Nov 30'));
+  // November, then December: rides only on Mondays, Wednesdays and Fridays, Nov 30 to Dec 25 (week 4 has a rest day)
+  const rideDays = () => page.$$eval('#cal-grid .cal-cell[data-day]:not(.other)', (cs) => cs.filter((c) => c.dataset.day >= '2026-11-26' && c.querySelector('.cal-chip:not(.ghost)')).map((c) => c.dataset.day));
+  const busy = await rideDays();
+  await tapOn('#cal-next');
+  await page.waitForSelector('#cal-grid .cal-cell[data-day="2026-12-15"]', { timeout: 3000 });
+  busy.push(...await rideDays());
+  const want = Object.entries(plan.days).filter(([k, v]) => k >= '2026-11-30' && v !== 'rest').map(([k]) => k).sort();
+  if (busy.join() !== want.join() || want.length !== 11) fail(`Calendar's rides after today: ${busy} (plan ${want})`);
+  ok('phone: Pick a starter block by taps (Get fitter, Mon / Wed / Fri, 60 min, next Monday): 4 weeks on only those days, ramp test first, coach notes written, Calendar shows it');
+  await ctx.close();
+}
+
+/**
+ * The starter block panel from Today's "Pick a starter block": the block, the days (toggles, Continue from two), the
+ * cap, the start; then it closes. tap: by touch (the phone), else clicks.
+ * @param {import('playwright-core').Page} page
+ */
+async function starterBlock(page, { block, days, cap, start, fail, tap = false }) {
+  const press = (sel) => (tap ? page.tap(sel) : page.click(sel));
+  const step = (k) => page.waitForFunction((x) => !document.querySelector('#setup').classList.contains('hidden') && document.querySelector('#setup .su-step')?.textContent === `Step ${x} of 4`, k, { timeout: 5000 })
+    .catch(async () => fail(`starter step ${k}: ${await page.evaluate(() => document.querySelector('#setup .su-step')?.textContent || 'closed')}`));
+  await page.waitForSelector('#hero-pick', { timeout: 5000 }).catch(() => fail('no Pick a starter block on Today'));
+  await press('#hero-pick');
+  await step(1);
+  if (await page.textContent('#su-q') !== 'Pick a starter block') fail(`starter question: ${await page.textContent('#su-q')}`);
+  const blocks = await page.$$eval('#setup [data-pick]', (bs) => bs.map((b) => b.dataset.pick));
+  if (blocks.join() !== 'get-fitter,ftp-builder,climbing') fail(`blocks: ${blocks}`);
+  await press(`#setup [data-pick="${block}"]`);
+  await step(2);
+  if (!(await page.$eval('#su-next', (b) => b.disabled)) && !(await page.$$eval('#setup .su-day.on', (x) => x.length))) fail('Continue works with no days');
+  for (const d of await page.$$eval('#setup .su-day.on', (bs) => bs.map((b) => b.dataset.day))) await press(`#setup .su-day[data-day="${d}"]`);
+  await press(`#setup .su-day[data-day="${days[0]}"]`);
+  if (!(await page.$eval('#su-next', (b) => b.disabled))) fail('Continue works with one day');
+  for (const d of days.slice(1)) await press(`#setup .su-day[data-day="${d}"]`);
+  const on = await page.$$eval('#setup .su-day.on', (bs) => bs.map((b) => Number(b.dataset.day)));
+  if (on.join() !== days.join()) fail(`days on: ${on}`);
+  const sizes = await page.$$eval('#setup .su-day', (bs) => bs.map((b) => Math.round(b.getBoundingClientRect().height)));
+  if (sizes.some((h) => h < 44)) fail(`day buttons under 44 px: ${sizes}`);
+  await press('#su-next');
+  await step(3);
+  await press(`#setup [data-pick="${cap}"]`);
+  await step(4);
+  await press(`#setup [data-pick="${start}"]`);
+  await page.waitForSelector('#setup.hidden', { state: 'attached', timeout: 8000 }).catch(() => fail('the panel did not close after the last answer'));
+  await page.waitForFunction(() => document.querySelector('#home').dataset.tab === 'today', null, { timeout: 3000 }).catch(() => fail('not back on Today'));
+}
+
+/** The files in a zip (central directory), name -> bytes, inflating deflated ones. @param {Buffer} b */
+async function unzipNames(b) {
+  const zlib = await import('node:zlib');
+  const end = b.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const out = new Map();
+  let p = b.readUInt32LE(end + 16);
+  for (let i = 0; i < b.readUInt16LE(end + 10); i++) {
+    const method = b.readUInt16LE(p + 10), csize = b.readUInt32LE(p + 20), nlen = b.readUInt16LE(p + 28), off = b.readUInt32LE(p + 42);
+    const name = b.subarray(p + 46, p + 46 + nlen).toString('utf8');
+    const start = off + 30 + b.readUInt16LE(off + 26) + b.readUInt16LE(off + 28);
+    const raw = b.subarray(start, start + csize);
+    out.set(name, method === 8 ? zlib.inflateRawSync(raw) : raw);
+    p += 46 + nlen + b.readUInt16LE(p + 30) + b.readUInt16LE(p + 32);
+  }
+  return out;
+}
+
+/**
+ * Launch session 6 on an existing rider (FTP tested, an empty plan from today on, three recorded rides): Pick a starter
+ * block (Esc closes it on its first step on the desktop), Settings > Account's Export my data (a zip with every ride and
+ * its FIT file), then Delete my account (danger, DELETE typed; the admin is refused) and the browser forgets everything.
+ */
+async function accountRun(viewport, label) {
+  const phone = label === 'phone';
+  const fail = (what) => { throw new Error(`account (${label}): ${what}`); };
+  const start = Date.parse('2026-11-20T07:00:00');
+  const rideAt = (day) => {
+    const t0 = start + day * 86_400_000;
+    const samples = Array.from({ length: 900 }, (_, i) => ({ t: t0 + i * 1000, power: 140 + (i % 50), hr: 125, cadence: 88, speed: 8, distance: 8 * i, grade: 0, target: 150, gear: 0, si: 0, st: i, wt: i }));
+    return buildRide(samples, { name: `Account ride ${day}`, ftp: 210, startMs: t0, segs: null });
+  };
+  const rideDocs = [rideAt(0), rideAt(1), rideAt(3)];
+  const api = fakeApi({ docs: { plan: { name: 'My plan', ftp: 210, ftpSetAt: '2026-11-01T00:00:00Z', days: { '2026-11-20': 'z2-60' }, settings: { setup: 'done' } } }, rides: rideDocs });
+  const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, acceptDownloads: true });
+  await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
+  await api.route(ctx);
+  await ctx.clock.install({ time: new Date('2026-11-25T08:00:00') });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`account ${label}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`account ${label} console: ${m.text()}`); });
+  await page.goto(base, { waitUntil: 'load' });
+  await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => /No plan yet/.test(document.querySelector('#today .hero-name')?.textContent || ''), null, { timeout: 5000 })
+    .catch(async () => fail(`Today: ${await page.textContent('#today .hero-name').catch(() => 'none')}`));
+  const press = (sel) => (phone ? page.tap(sel) : page.click(sel));
+
+  // the starter block: Esc (desktop) or Cancel (phone) on its first step closes it, nothing written
+  await press('#hero-pick');
+  await page.waitForSelector('#setup:not(.hidden)', { timeout: 3000 });
+  if (phone) await press('#su-back'); else await page.keyboard.press('Escape');
+  await page.waitForSelector('#setup.hidden', { state: 'attached', timeout: 3000 }).catch(() => fail('the panel did not close from its first step'));
+  if (api.version('plan') !== 1) fail('closing the panel wrote the plan');
+  await starterBlock(page, { block: 'ftp-builder', days: [1, 3, 5], cap: '90', start: 'today', fail, tap: phone });
+  const plan = api.doc('plan');
+  const days = Object.entries(plan.days).filter(([k]) => k >= '2026-11-25').sort();
+  if (!days.length || days.some(([k]) => ![2, 4, 6].includes(new Date(`${k}T12:00`).getDay()))) fail(`days: ${JSON.stringify(days)}`);
+  if (days[0][1] === 'ramp-test' || days.at(-1)[1] !== 'ramp-test' || plan.maxMinutes !== 90 || plan.days['2026-11-20'] !== 'z2-60' || plan.settings.setup !== 'done') fail(`FTP builder block: ${JSON.stringify(plan)}`);
+  ok(`${label}: Pick a starter block (FTP builder, Tue / Thu / Sat, 90 min, today): no ramp test first with a tested FTP, a retest last, only those days, the plan's own keys kept`);
+
+  // Settings > Account: Export my data
+  await press('#btn-settings');
+  await press('#set-tabs button[data-stab="sync"]');
+  if ((await page.textContent('#set-tabs button[data-stab="sync"]')).trim() !== 'Account') fail('the tab is not called Account');
+  await page.waitForSelector('#btn-export', { state: 'visible', timeout: 3000 }).catch(() => fail('no Export my data'));
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), press('#btn-export')]);
+  if (dl.suggestedFilename() !== 'rodillo-export-2026-11-25.zip') fail(`export file: ${dl.suggestedFilename()}`);
+  const files = await unzipNames(fs.readFileSync(await dl.path()));
+  const dir = 'rodillo-export-2026-11-25';
+  for (const f of ['README.txt', 'plan.json', 'settings.json', 'coach-notes.md', 'coach-workouts.json', 'my-workouts.json', 'rides.json']) if (!files.has(`${dir}/${f}`)) fail(`export has no ${f}`);
+  for (const r of rideDocs) {
+    if (JSON.parse(files.get(`${dir}/rides/${r.summary.id}.json`) || 'null')?.summary?.id !== r.summary.id) fail(`export ride ${r.summary.id}`);
+    if (!files.get(`${dir}/fit/${r.summary.id}.fit`)?.length) fail(`export FIT ${r.summary.id}`);
+  }
+  if (!/Training program/.test(files.get(`${dir}/coach-notes.md`).toString())) fail('export: the coach notes the block wrote');
+  if (JSON.parse(files.get(`${dir}/plan.json`)).name !== 'FTP builder, 4 weeks') fail('export: the plan');
+  if (api.state.calls.some((c) => c.startsWith('POST') && !/plan|notes/.test(c))) fail(`the export wrote something: ${api.state.calls.filter((c) => c.startsWith('POST'))}`);
+  await page.waitForFunction(() => /Saved rodillo-export/.test(document.querySelector('#exp-status').textContent), null, { timeout: 5000 }).catch(() => fail('no "Saved" line'));
+  ok(`${label}: Settings > Account > Export my data downloads one zip with the plan, settings, notes, workouts and each ride as JSON and FIT`);
+
+  // Delete my account: the admin is refused; a rider types DELETE, then everything goes and the page loads again
+  const open = async () => {
+    await press('#btn-delete-account');
+    await page.waitForSelector('#modal:not(.hidden) #modal-typed', { timeout: 3000 }).catch(() => fail('no typed confirmation'));
+    if (!(await page.$eval('#modal-ok', (b) => b.disabled && b.classList.contains('danger')))) fail('OK is not disabled and red before typing');
+    await page.fill('#modal-typed', 'DELET');
+    if (!(await page.$eval('#modal-ok', (b) => b.disabled))) fail('OK works before DELETE is typed');
+    await page.fill('#modal-typed', ' delete ');
+    if (await page.$eval('#modal-ok', (b) => b.disabled)) fail('OK still disabled with delete typed');
+    await press('#modal-ok');
+  };
+  api.state.role = 'admin';
+  await open();
+  await page.waitForFunction(() => /admin account/.test(document.querySelector('#modal-text').textContent) && !document.querySelector('#modal').classList.contains('hidden'), null, { timeout: 3000 })
+    .catch(() => fail('the admin was not told no'));
+  await press('#modal-ok');
+  if (api.state.deleted || !api.doc('plan')) fail('the admin account was deleted');
+  api.state.role = 'rider';
+  await open();
+  await page.waitForFunction(() => !localStorage.getItem('rodillo.account'), null, { timeout: 8000 }).catch(() => fail('the browser still has the account'));
+  await page.waitForLoadState('load');
+  if (!api.state.deleted || api.doc('plan') || api.index().rides.length) fail('the account was not deleted on the server');
+  const left = await page.evaluate(() => Object.keys(localStorage).filter((k) => /account|coachPlan|remoteIndex|mineDoc|settingsPending/.test(k)));
+  if (left.length) fail(`left in this browser: ${left}`);
+  ok(`${label}: Delete my account: red, DELETE typed (any case), the admin refused; then the server deletes everything and this browser forgets it`);
   await ctx.close();
 }
 const until = async (fn, what, fail, ms = 8000) => { for (const t0 = Date.now(); !(await fn());) { if (Date.now() - t0 > ms) fail(what); await new Promise((r) => setTimeout(r, 50)); } };
@@ -2412,6 +2581,7 @@ const only = process.env.SMOKE_ONLY; // e.g. SMOKE_ONLY=twoDevices: one run whil
 try {
   if (only === 'twoDevices') await twoDevicesRun();
   else if (only === 'newRider') { await newRiderRun(); await signInPageRun({ width: 1280, height: 800 }, 'desktop'); await signInPageRun({ width: 390, height: 844 }, 'phone'); }
+  else if (only === 'account') { await accountRun({ width: 1280, height: 800 }, 'desktop'); await accountRun({ width: 390, height: 844 }, 'phone'); }
   else {
     await run({ width: 1280, height: 800 }, 'desktop');
     await run({ width: 390, height: 844 }, 'phone');
@@ -2421,6 +2591,8 @@ try {
     await newRiderRun();
     await signInPageRun({ width: 1280, height: 800 }, 'desktop');
     await signInPageRun({ width: 390, height: 844 }, 'phone');
+    await accountRun({ width: 1280, height: 800 }, 'desktop');
+    await accountRun({ width: 390, height: 844 }, 'phone');
     await todayRun({ width: 1280, height: 800 }, 'desktop');
     await todayRun({ width: 390, height: 844 }, 'phone');
     await controlsRun({ width: 1280, height: 800 }, 'desktop');

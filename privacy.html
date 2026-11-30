@@ -6,17 +6,80 @@
 <title>Rodillo · Privacy</title>
 <link rel="stylesheet" href="css/app.css">
 <style>
-  .wrap { max-width: 640px; margin: 48px auto; padding: 0 20px; }
-  .card p { font-size: 14.5px; line-height: 1.6; color: var(--muted); }
+  .wrap { max-width: 680px; margin: 48px auto 64px; padding: 0 20px; }
+  .card { margin-bottom: 14px; }
+  .card h3 { margin: 0 0 10px; }
+  .card p, .card li { font-size: 15px; line-height: 1.6; color: var(--muted); }
+  .card p { margin: 0 0 10px; }
+  .card ul { margin: 0 0 10px; padding-left: 20px; }
+  .card b { color: var(--ink); font-weight: 650; }
+  .card a { color: var(--ink); }
+  .updated { font-size: 13.5px; color: var(--muted); margin: -12px 4px 18px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="brand" style="margin-bottom:22px"><span class="logo"></span>rodillo · Privacy</div>
+  <p class="updated">Last updated November 30, 2026</p>
+
   <div class="card">
-    <h3>Privacy policy</h3>
-    <p>Rodillo is a personal indoor-training app used by its author only. It is not offered to other users.</p>
-    <p>Contact: agustin.lagoscharme@gmail.com</p>
+    <h3>In short</h3>
+    <p>Rodillo is an invite-only indoor cycling app run by one person, Agustín Lagos Charme. It keeps your rides and training so you can see them on every device. Your data is never sold, there are no ads and no tracking, and you can download it or delete it yourself at any time.</p>
+  </div>
+
+  <div class="card">
+    <h3>What Rodillo stores</h3>
+    <ul>
+      <li><b>From Google, when you sign in:</b> your name, email address and profile picture link. Rodillo doesn't keep Google's access keys and never reads anything else from your Google account.</li>
+      <li><b>Your rides:</b> power, heart rate, cadence, speed and time for every second of each ride, plus the ride's summary (training load, time in zones, best efforts). Rides you import from Strava or Garmin are stored the same way.</li>
+      <li><b>About you and your training:</b> weight, FTP, your settings, your bikes and bike photos, your training plan, coach notes and the workouts you build.</li>
+      <li><b>To keep you signed in:</b> a sign-in record per browser, with the network address and browser type it was made from. It ends when you sign out or after 60 days.</li>
+      <li><b>Invites:</b> the invite code you joined with. Wrong invite codes are counted per network for an hour, using a scrambled form of the network address, deleted after a day.</li>
+    </ul>
+    <p>Your browser also keeps a copy of your data so the app opens fast and works during a ride without internet. Signing out removes it from that browser.</p>
+  </div>
+
+  <div class="card">
+    <h3>Where it's kept</h3>
+    <p>On Cloudflare: the database (Cloudflare D1) and file storage for ride files and bike photos (Cloudflare R2). Cloudflare also hosts the app itself.</p>
+  </div>
+
+  <div class="card">
+    <h3>Who can see it</h3>
+    <p><b>You</b>, signed in with your Google account. Other riders can't see anything of yours.</p>
+    <p><b>Agustín, as the admin,</b> runs the service, so he has technical access to the database and file storage and could read what's in them. He doesn't look at your rides or training unless you ask him to fix something. His admin page shows each rider's name, email, when they joined, when they were last active, how many rides they have and whether the account is paused.</p>
+  </div>
+
+  <div class="card">
+    <h3>No selling, no ads</h3>
+    <p>Your data isn't sold, rented or shared with anyone for marketing. There are no ads, no analytics and no tracking. The only cookie is the one that keeps you signed in.</p>
+  </div>
+
+  <div class="card">
+    <h3>Outside services</h3>
+    <p>Only two: <b>Google</b>, for signing in, and <b>Cloudflare</b>, for hosting. Nothing else receives your data.</p>
+  </div>
+
+  <!-- Launch session 9 (connect Claude) fills this section: what Claude reads and changes, and how to disconnect it. -->
+  <div class="card" id="claude">
+    <h3>Connecting Claude</h3>
+    <p>Not available yet. When you can connect Claude to Rodillo as a coach, this section will say exactly what it can read and change, and how to disconnect it.</p>
+  </div>
+
+  <div class="card">
+    <h3>Download or delete your data</h3>
+    <p><b>Download:</b> Settings &gt; Account &gt; Export my data gives you one zip with your plan, settings, coach notes, workouts and every ride, each ride also as a FIT file you can upload to Garmin Connect or Strava.</p>
+    <p><b>Delete:</b> Settings &gt; Account &gt; Delete my account deletes your rides, plan, notes, workouts, bike photos, settings and sign-ins right away. Cloudflare's database keeps a restore history for 7 days, so the deleted data is fully gone from it after that. To use Rodillo again you would need a new invite.</p>
+  </div>
+
+  <div class="card">
+    <h3>Paused or deleted by the admin</h3>
+    <p>The admin can pause an account: you're signed out and can't sign in until it's resumed, and your data stays as it is. The admin can also delete an account, which removes everything the same way as deleting it yourself.</p>
+  </div>
+
+  <div class="card">
+    <h3>Questions</h3>
+    <p>Write to Agustín at <a href="mailto:agustin.lagoscharme@gmail.com">agustin.lagoscharme@gmail.com</a>. If this page changes, the date at the top changes with it.</p>
   </div>
 </div>
 </body>

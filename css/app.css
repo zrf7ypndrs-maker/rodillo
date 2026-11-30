@@ -1424,6 +1424,22 @@ html.setup-on { overflow: hidden; }
 .su-btns button { padding: 12px 24px; }
 .su-btns button:disabled { opacity: .45; cursor: default; transform: none; }
 .setup button.focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* starter block questions (launch session 6): the same panel; blocks list name over line, the days as 7 toggles */
+.su-choice.tall { flex-direction: column; align-items: flex-start; gap: 3px; }
+.su-choice.tall .su-cl { flex: 1; font-size: 14px; font-weight: 550; line-height: 1.4; }
+.su-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.su-day { min-height: 52px; padding: 0; border-radius: 12px; font-weight: 700; background: var(--paper); }
+.su-day.on { background: var(--ink); border-color: var(--ink); color: var(--sheet); }
+/* Today's "No plan yet": Pick a starter block under the text */
+.hero-starter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 14px; }
+.hero-pick-note { font-size: 13.5px; color: var(--inv-muted); }
+/* Settings > Account: export and delete sit in the pane's grid; the typed confirmation in the modal */
+.acct-data { display: contents; }
+.modal-typed { display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: var(--muted); }
+.modal-typed input { font: inherit; font-size: 17px; font-weight: 650; letter-spacing: .04em; padding: 11px 13px; border-radius: var(--r); border: 1.5px solid var(--rule); background: var(--paper); color: var(--ink); }
+.modal-typed input:focus { outline: none; border-color: var(--ink); }
+#modal-ok.danger:not(:disabled) { background: var(--bad); border-color: var(--bad); color: #fff; }
+#modal-ok:disabled { opacity: .45; cursor: default; transform: none; }
 
 /* =====================================================================
    PHONE (touch screens only, so desktop Chrome never changes).
@@ -1440,6 +1456,12 @@ html.setup-on { overflow: hidden; }
   .su-choice { padding: 14px 16px; }
   .su-btns { position: sticky; bottom: 0; margin: 18px -18px 0; padding: 12px 18px max(12px, env(safe-area-inset-bottom)); background: var(--sheet); }
   .su-btns button { flex: 1; padding: 14px 18px; }
+  .su-days { gap: 5px; }
+  .su-day { min-height: 56px; font-size: 14px; }
+  .hero-starter { margin-top: 12px; }
+  .hero-pick { width: 100%; }
+  .hero-pick-note { display: none; }
+  .modal-typed input { font-size: 18px; }
   /* iPhone haptics (js/sound.js): an invisible label over each tappable control, pointing at one hidden native switch.
      The finger lands on the label, the switch ticks, the control gets the tap. Only present on iPhones. */
   :where(.hx-host) { position: relative; }

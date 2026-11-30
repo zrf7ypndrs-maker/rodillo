@@ -6,11 +6,16 @@
 // First half, pure (tested in test/setup.mjs): who needs it, the steps, the choices, the settings it writes.
 // Second half, the DOM (#setup, checked by the smoke test on desktop and the phone): initSetup(deps), openSetup(),
 // setupOpen(), setupAction() for the Zwift Ride and the keyboard (js/controls.js 'setup' screen).
+// Launch session 6: the same panel asks the starter block's questions (openStarter(): which block, which days, the
+// longest weekday ride, when to start), then deps.startBlock() writes it (js/starter.js builds it). Same look, same
+// ring and controller handling; Back on its first step (or B / Esc) closes it.
 // Never import app.js from here.
 import { BIKE_PRESETS, presetSpec, estimateBikeKg, BIKE_TYPES } from './engine/bikes.js';
 import { DRIVETRAINS } from './engine/drivetrain.js';
 import { selectPreset, gearingLine } from './engine/garage.js';
 import { DEFAULT_SETTINGS } from './engine/session.js';
+import { BLOCKS, CAPS, WEEKDAYS, MIN_DAYS, startDay } from './starter.js';
+import { dkey, dayDate } from './dates.js';
 import { $, $$, esc } from './ui.js';
 
 /** @typedef {import('./types.js').Settings} Settings */
@@ -127,8 +132,48 @@ export function setupSettings(a, st = {}) {
   return out;
 }
 
-/** "Step 2 of 6". @param {number} i */
-export const stepLabel = (i) => `Step ${i + 1} of ${SETUP_STEPS.length}`;
+/** "Step 2 of 6". @param {number} i @param {number} [n] */
+export const stepLabel = (i, n = SETUP_STEPS.length) => `Step ${i + 1} of ${n}`;
+
+// ------------------------------------------------------------------ starter blocks (launch session 6), pure
+export const STARTER_STEPS = ['block', 'days', 'cap', 'start'];
+
+/** @typedef {{ block: string, days: number[], cap: number, start: string }} StarterPick */
+
+/**
+ * The starter questions' first answers: nothing picked, or the days and cap of the rider's last block (the panel shows
+ * again whenever the plan runs out). @param {Plan | null | undefined} plan @returns {StarterPick}
+ */
+export function startPick(plan) {
+  const last = plan?.starter;
+  const days = (last?.days || []).map((d) => WEEKDAYS.indexOf(d)).filter((i) => i >= 0);
+  return { block: '', days, cap: CAPS.includes(last?.maxMinutes) ? last.maxMinutes : 0, start: '' };
+}
+
+/** Whether a starter step's answer lets the rider go on. @param {string} step @param {StarterPick} p */
+export function starterStepDone(step, p) {
+  if (step === 'block') return !!BLOCKS[p.block];
+  if (step === 'days') return new Set(p.days).size >= MIN_DAYS;
+  if (step === 'cap') return CAPS.includes(p.cap);
+  return p.start === 'today' || p.start === 'monday';
+}
+
+/** Adds or takes away a weekday, kept in order. @param {number[]} days @param {number} d */
+export const toggleDay = (days, d) => (days.includes(d) ? days.filter((x) => x !== d) : [...days, d].sort((a, b) => a - b));
+
+/** The choices each starter step lists ([{ group, items }], like the bike list). @param {string} step @param {string} today a day key */
+export function starterChoices(step, today) {
+  const day = (k) => dayDate(k).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  if (step === 'block') return [{ group: '', items: Object.entries(BLOCKS).map(([id, b]) => ({ id, name: b.name, line: b.line })) }];
+  if (step === 'cap') {
+    const line = { 45: 'Steady Zone 2 rides: intervals need longer', 60: 'Intervals and Zone 2', 90: 'Adds sweet spot and longer Zone 2 rides' };
+    return [{ group: '', items: CAPS.map((c) => ({ id: String(c), name: `${c} min`, line: line[c] })) }];
+  }
+  return [{ group: '', items: [
+    { id: 'today', name: 'Today', line: day(startDay('today', today)) },
+    { id: 'monday', name: 'Next Monday', line: day(startDay('monday', today)) },
+  ] }];
+}
 
 // ------------------------------------------------------------------ the DOM part
 /** @type {Deps['app']} */ let app;
@@ -137,14 +182,20 @@ export const stepLabel = (i) => `Step ${i + 1} of ${SETUP_STEPS.length}`;
 /** @type {Deps['planToday']} */ let planToday;
 /** @type {Deps['setTab']} */ let setTab;
 /** @type {Deps['applyFocus']} */ let applyFocus;
+/** @type {Deps['startBlock']} */ let startBlock;
 
 let step = 0;
 /** @type {SetupAnswers | null} */ let answers = null;
+/** @type {StarterPick | null} */ let pick = null; // the starter questions (flow 'starter')
+/** @type {'first-run' | 'starter'} */ let flow = 'first-run';
+let busy = false;
 let focus = 0;
+const steps = () => (flow === 'starter' ? STARTER_STEPS : SETUP_STEPS);
+const done = (s) => (flow === 'starter' ? starterStepDone(s, pick) : stepDone(s, answers));
 
 /** @param {Deps} deps */
 export function initSetup(deps) {
-  ({ app, saveSettings, connect, planToday, setTab, applyFocus } = deps);
+  ({ app, saveSettings, connect, planToday, setTab, applyFocus, startBlock } = deps);
   const root = $('#setup');
   root.addEventListener('click', (/** @type {MouseEvent} */ e) => {
     const t = /** @type {HTMLElement} */ (e.target).closest('button');
@@ -152,6 +203,7 @@ export function initSetup(deps) {
   });
   root.addEventListener('submit', (e) => { e.preventDefault(); next(); });
   root.addEventListener('input', (/** @type {Event} */ e) => {
+    if (flow !== 'first-run') return;
     const f = /** @type {HTMLInputElement} */ (e.target);
     if (f.id === 'su-name') answers.name = f.value;
     else if (f.id === 'su-ftp') { answers.ftp = Number(f.value); answers.rampTest = false; }
@@ -160,22 +212,57 @@ export function initSetup(deps) {
   });
 }
 
-export const setupOpen = () => !!answers && !$('#setup').classList.contains('hidden');
+export const setupOpen = () => !!(answers || pick) && !$('#setup').classList.contains('hidden');
 
 /** Opens first-run on its first step, from the rider's current settings. */
 export function openSetup() {
   answers = startAnswers(app.settings);
+  pick = null;
+  flow = 'first-run';
   step = 0;
   $('#setup').classList.remove('hidden');
   document.documentElement.classList.add('setup-on');
   render();
 }
 
-/** Redraws the trainer step when a device connects or drops (app.js calls it from the device state hook). */
-export function refreshSetup() { if (setupOpen() && SETUP_STEPS[step] === 'trainer') render(); }
+/** Opens the starter block questions ("Pick a starter block" on Today's hero, js/today.js). */
+export function openStarter() {
+  if (setupOpen()) return;
+  pick = startPick(app.coachPlan);
+  answers = null;
+  flow = 'starter';
+  busy = false;
+  step = 0;
+  $('#setup').classList.remove('hidden');
+  document.documentElement.classList.add('setup-on');
+  render();
+}
 
-const choiceList = (groups, on) => groups.map((g) => `<div class="su-group"><div class="su-gh">${esc(g.group)}</div>${g.items.map((x) =>
-  `<button type="button" class="su-choice${x.id === on ? ' on' : ''}" data-pick="${esc(x.id)}" aria-pressed="${x.id === on}"><span class="su-cn">${esc(x.name)}</span><span class="su-cl">${esc(x.line ?? `${x.kg} kg`)}</span></button>`).join('')}</div>`).join('');
+function closePanel() {
+  answers = null;
+  pick = null;
+  $('#setup').classList.add('hidden');
+  $('#setup').innerHTML = '';
+  document.documentElement.classList.remove('setup-on');
+}
+
+/** Redraws the trainer step when a device connects or drops (app.js calls it from the device state hook). */
+export function refreshSetup() { if (setupOpen() && flow === 'first-run' && SETUP_STEPS[step] === 'trainer') render(); }
+
+const choiceList = (groups, on, tall = false) => groups.map((g) => `<div class="su-group">${g.group ? `<div class="su-gh">${esc(g.group)}</div>` : ''}${g.items.map((x) =>
+  `<button type="button" class="su-choice${tall ? ' tall' : ''}${x.id === on ? ' on' : ''}" data-pick="${esc(x.id)}" aria-pressed="${x.id === on}"><span class="su-cn">${esc(x.name)}</span><span class="su-cl">${esc(x.line ?? `${x.kg} kg`)}</span></button>`).join('')}</div>`).join('');
+
+/** The question, its help line and its controls for a starter step. */
+function starterHtml(s) {
+  const today = dkey(new Date());
+  if (s === 'block') return ['Pick a starter block', 'Four weeks of library workouts: three building weeks, then an easier one. You can change any day later.', `<div class="su-list">${choiceList(starterChoices('block', today), pick.block, true)}</div>`];
+  if (s === 'days') {
+    return ['Which days can you ride?', `Pick at least ${MIN_DAYS}. Rides only go on these days.`,
+      `<div class="su-days" role="group" aria-label="Days you can ride">${WEEKDAYS.map((d, i) => `<button type="button" class="su-day${pick.days.includes(i) ? ' on' : ''}" data-day="${i}" aria-pressed="${pick.days.includes(i)}">${d}</button>`).join('')}</div>`];
+  }
+  if (s === 'cap') return ['On a weekday, how long can a ride be?', 'Every ride in the block fits it, weekends included.', `<div class="su-list">${choiceList(starterChoices('cap', today), String(pick.cap))}</div>`];
+  return ['When do you want to start?', BLOCKS[pick.block] ? `${BLOCKS[pick.block].name}, 4 weeks. Days already in your plan stay as they are.` : '', `<div class="su-list">${choiceList(starterChoices('start', today), pick.start)}</div>`];
+}
 
 const stepper = (id, value, unit, label) => `<div class="su-num">
     <button type="button" class="su-less" data-step="-1" aria-label="Less">&minus;</button>
@@ -185,6 +272,7 @@ const stepper = (id, value, unit, label) => `<div class="su-num">
 
 /** The question, its help line and its controls for a step. */
 function stepHtml(s) {
+  if (flow === 'starter') return starterHtml(s);
   const a = answers;
   if (s === 'name') return ['What should we call you?', 'The coach uses it in workout messages. You can leave it empty.',
     `<input id="su-name" class="su-text" type="text" maxlength="30" autocomplete="given-name" placeholder="First name" value="${esc(a.name)}">`];
@@ -199,23 +287,39 @@ function stepHtml(s) {
     `<button type="button" class="${on ? 'ghost' : 'primary'} su-connect" id="su-connect"${t?.state === 'connecting' ? ' disabled' : ''}>${on ? 'Connected' : t?.state === 'connecting' ? 'Connecting' : 'Connect trainer'}</button>`];
 }
 
+/** The Continue button's words and look on this step. */
+function nextButton(s, last) {
+  if (flow === 'starter') return { label: busy ? 'Building your block' : last ? 'Build my block' : 'Continue', primary: true };
+  if (last) return { label: app.trainer?.state === 'connected' ? 'Done' : 'Skip for now', primary: app.trainer?.state === 'connected' };
+  return { label: s === 'ftp' && answers.rampTest ? 'Continue with a ramp test' : 'Continue', primary: true };
+}
+
 function render() {
-  const s = SETUP_STEPS[step];
+  const all = steps(), s = all[step];
   const [q, help, body] = stepHtml(s);
-  const last = step === SETUP_STEPS.length - 1;
-  const nextLabel = last ? (app.trainer?.state === 'connected' ? 'Done' : 'Skip for now') : s === 'ftp' && answers.rampTest ? 'Continue with a ramp test' : 'Continue';
+  const nb = nextButton(s, step === all.length - 1);
+  const back = step ? '<button type="button" class="ghost" id="su-back">Back</button>' : flow === 'starter' ? '<button type="button" class="ghost" id="su-back">Cancel</button>' : '';
   $('#setup').innerHTML = `<form class="su-card" novalidate>
-      <div class="su-top"><span class="su-step">${stepLabel(step)}</span><span class="su-dots" aria-hidden="true">${SETUP_STEPS.map((_, i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}</span></div>
+      <div class="su-top"><span class="su-step">${stepLabel(step, all.length)}</span><span class="su-dots" aria-hidden="true">${all.map((_, i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}</span></div>
       <h2 id="su-q">${q}</h2>
       <p class="su-help">${help}</p>
       <div class="su-body">${body}</div>
-      <div class="su-btns">${step ? '<button type="button" class="ghost" id="su-back">Back</button>' : ''}<button type="submit" class="${last && app.trainer?.state !== 'connected' ? 'ghost' : 'primary'}" id="su-next"${stepDone(s, answers) ? '' : ' disabled'}>${nextLabel}</button></div>
+      <div class="su-btns">${back}<button type="submit" class="${nb.primary ? 'primary' : 'ghost'}" id="su-next"${done(s) && !busy ? '' : ' disabled'}>${nb.label}</button></div>
     </form>`;
   const picked = $('#setup .su-choice.on');
   const items = targets();
   focus = picked ? items.indexOf(picked) : items.indexOf(/** @type {HTMLElement} */ ($('#su-next')));
   showFocus(true);
   if (s === 'name' && !app.usedNav) $('#su-name').focus({ preventScroll: true }); // typing straight away; the ring stays on Continue
+}
+
+/** A weekday tapped on the days step: on or off in place (the ring stays on it), Continue once there are enough. @param {HTMLElement} b */
+function pressDay(b) {
+  pick.days = toggleDay(pick.days, Number(b.dataset.day));
+  const on = pick.days.includes(Number(b.dataset.day));
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  /** @type {HTMLButtonElement} */ ($('#su-next')).disabled = !starterStepDone('days', pick);
 }
 
 /** What the controller ring moves through: every enabled button, top to bottom. */
@@ -231,6 +335,7 @@ function showFocus(scroll = false) {
 
 /** @param {number} dir */
 function bumpNumber(dir) {
+  if (flow !== 'first-run') return false;
   const s = SETUP_STEPS[step];
   if (s === 'ftp') { answers.ftp = clampTo((answers.rampTest ? DEFAULT_SETTINGS.ftp : answers.ftp) + dir * FTP_RANGE.step, FTP_RANGE); answers.rampTest = false; }
   else if (s === 'weight') answers.kg = clampTo(answers.kg + dir * KG_RANGE.step, KG_RANGE);
@@ -250,6 +355,12 @@ function press(b) {
   if (b.dataset.step) return void bumpNumber(Number(b.dataset.step));
   if (b.id === 'su-ramp') { answers.rampTest = true; return next(); }
   if (b.id === 'su-connect') { connect('trainer'); return; }
+  if (b.dataset.day) return pressDay(b);
+  if (b.dataset.pick && flow === 'starter') {
+    const s = STARTER_STEPS[step];
+    if (s === 'cap') pick.cap = Number(b.dataset.pick); else pick[s] = b.dataset.pick;
+    return next();
+  }
   if (b.dataset.pick) {
     if (SETUP_STEPS[step] === 'bike') { if (answers.bike !== b.dataset.pick) answers.drivetrain = ''; answers.bike = b.dataset.pick; }
     else answers.drivetrain = b.dataset.pick;
@@ -257,13 +368,28 @@ function press(b) {
   }
 }
 
-function back() { if (step > 0) { step--; render(); } }
+function back() {
+  if (busy) return;
+  if (step > 0) { step--; render(); } else if (flow === 'starter') { closePanel(); applyFocus(); }
+}
 
 function next() {
-  const s = SETUP_STEPS[step];
-  if (!stepDone(s, answers)) return;
-  if (step < SETUP_STEPS.length - 1) { step++; render(); return; }
-  finish();
+  const all = steps(), s = all[step];
+  if (busy || !done(s)) return;
+  if (step < all.length - 1) { step++; render(); return; }
+  if (flow === 'starter') finishStarter(); else finish();
+}
+
+/** Builds and saves the block (deps.startBlock), then Today. On a failure the panel stays, with the answers. */
+async function finishStarter() {
+  busy = true;
+  render();
+  const ok = await startBlock(/** @type {import('./starter.js').StarterChoices} */ ({ ...pick }));
+  busy = false;
+  if (!ok) { if (pick) render(); return; }
+  closePanel();
+  setTab('today');
+  applyFocus();
 }
 
 /** Writes the answers (saveSettings: this device now, the plan shortly after), then Today. */
@@ -271,10 +397,7 @@ function finish() {
   const a = answers;
   Object.assign(app.settings, setupSettings(a, app.settings));
   saveSettings('first-run');
-  answers = null;
-  $('#setup').classList.add('hidden');
-  $('#setup').innerHTML = '';
-  document.documentElement.classList.remove('setup-on');
+  closePanel();
   if (a.rampTest) planToday(RAMP_TEST);
   setTab('today');
   applyFocus();

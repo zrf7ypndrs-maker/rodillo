@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadSeries, formLabel } from '../js/stats.js';
 import { flatten, totalDuration, estimateTSS } from '../js/engine/workout.js';
+import { checkPlan, isHard as hardAt } from '../js/plancheck.js';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const dir = path.resolve(process.argv[2] || '../rodillo-data');
@@ -32,12 +33,8 @@ const mineW = readJson(path.join(dir, 'workouts', 'mine.json'), { workouts: [] }
 for (const w of mineW.workouts || []) if (!library.has(w.id)) library.set(w.id, { ...w, _mine: true });
 const plan = readJson(path.join(dir, 'coach', 'plan.json')) || readJson(path.join(root, 'plans', 'current.json'));
 
-// HARD = intensity tags, or ERG work of 2 min+ at 88%+ FTP
-function isHard(w) {
-  if (!w) return false;
-  const segs = flatten(w, plan.ftp || 200);
-  return (w.tags || []).some((t) => ['vo2', 'threshold', 'test', 'max'].includes(t)) || segs.some((s) => s.kind === 'erg' && s.dur >= 120 && (s.from + s.to) / 2 >= 0.88);
-}
+// HARD = intensity tags, or ERG work of 2 min+ at 88%+ FTP (js/plancheck.js, shared with the starter blocks)
+const isHard = (w) => hardAt(w, plan.ftp || 200);
 
 function describe(w) {
   const segs = flatten(w, plan.ftp || 200);
@@ -48,27 +45,10 @@ function describe(w) {
   return `${w.name} [${w.id}${w._coach ? ', coach' : ''}] ${Math.round(totalDuration(w) / 60)} min, ~${estimateTSS(w) ?? '?'} TSS, ${sim ? 'slope mode' : `peak ${Math.round(peak * 100)}% FTP`}${hard ? ', HARD' : ''}`;
 }
 
-// ---- --check: every plan entry must resolve; every coach workout must flatten
+// ---- --check: every plan entry must resolve; every coach workout must flatten (js/plancheck.js, the same rules the
+// app's starter blocks are tested against)
 if (check) {
-  const errs = [];
-  for (const [k, v] of Object.entries(plan.days || {})) {
-    if (['rest', 'strength'].includes(v)) continue;
-    if (!library.has(v)) errs.push(`plan ${k}: unknown workout "${v}"`);
-  }
-  for (const w of coachW.workouts || []) {
-    try { if (!flatten(w).length) errs.push(`workout ${w.id}: no steps`); } catch (e) { errs.push(`workout ${w.id}: ${e.message}`); }
-    if (!w.id || !w.name) errs.push('a coach workout is missing id or name');
-  }
-  if (plan.maxMinutes) {
-    for (const [k, v] of Object.entries(plan.days || {})) {
-      const w = library.get(v);
-      if (w && totalDuration(w) > plan.maxMinutes * 60 + 30) errs.push(`plan ${k}: ${v} is ${Math.round(totalDuration(w) / 60)} min, over the ${plan.maxMinutes}-min cap`);
-    }
-  }
-  for (const [k, v] of Object.entries(plan.daily || {})) {
-    if (!['kept', 'scaled', 'swapped', 'moved', 'rest'].includes(v.action)) errs.push(`daily ${k}: bad action "${v.action}"`);
-    if (!v.reason) errs.push(`daily ${k}: missing reason`);
-  }
+  const errs = checkPlan(plan, library, coachW.workouts || []);
   if (errs.length) { console.error('PLAN CHECK FAILED\n' + errs.join('\n')); process.exit(1); }
   console.log(`Plan OK: ${Object.keys(plan.days).length} days, ${(coachW.workouts || []).length} coach workouts, ${Object.keys(plan.daily || {}).length} daily decisions.`);
   process.exit(0);

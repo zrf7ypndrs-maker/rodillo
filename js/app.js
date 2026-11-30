@@ -10,8 +10,10 @@ import { flatten, parseZwo } from './engine/workout.js';
 import { encodeActivity } from './fit.js';
 import { buildRide, powerCurve, ftpFromRide } from './stats.js';
 import { ZONES, zoneOf } from './zones.js';
-import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, afterSignOut } from './sync.js';
-import { ApiSync, PLAN_PATH, WORKOUTS_PATH } from './api-sync.js';
+import { rideSources, syncedToPrune, deleteScope, deletedElsewhere, accountChange, afterSignOut, shouldRecheck } from './sync.js';
+import { ApiSync, PLAN_PATH, WORKOUTS_PATH, NOTES_PATH } from './api-sync.js';
+import { typedMatches, deleteError, DELETE_WORD } from './account.js';
+import { buildBlock, applyBlock, blockNotes, ftpKnown, BLOCKS, BLOCK_WEEKS } from './starter.js';
 import { reconcile, applyPending } from './settings-sync.js';
 import { ls, rides, docs } from './store.js';
 import { dkey, dayDate } from './dates.js';
@@ -22,7 +24,7 @@ import { initGarage, openGarage, openGearing, dtSpec, forgetBikePhotos } from '.
 import { initSettings, numField, detectTrainer, shiftLine, renderAccount, takeSignIn } from './settings.js';
 import { initTraining, renderTraining } from './training.js';
 import { initLibrary, renderLibrary, setWoKind, refreshGradeRanges, cutClimb, gradeBand } from './library.js';
-import { initSetup, openSetup, setupOpen, refreshSetup, needsSetup } from './setup.js';
+import { initSetup, openSetup, openStarter, setupOpen, refreshSetup, needsSetup } from './setup.js';
 import { initToday, renderHero, renderWeek, renderCalendar, refreshPlanViews, trainingRows, planDone, BIKE_ICO } from './today.js';
 import { $, $$, esc, toast, placeInk, inkObserver, slideIn } from './ui.js';
 import { profileSvg } from './profile.js';
@@ -381,6 +383,38 @@ async function planToday(id) {
     ls.set('coachPlan', app.coachPlan);
     applyLibrary();
   } catch (e) { logMsg('coach', `could not put ${id} on today: ${e.message}`); }
+}
+
+/**
+ * A starter block from the panel's choices (js/setup.js, js/starter.js): built on the plan as it is on the server and
+ * written in the same read-modify-write as settings (a 409 builds it again on the newer plan, so a day written in
+ * between is kept), then the rider's choices and the block go into the coach notes for a Claude coach (session 9).
+ * True when the plan was saved.
+ * @param {import('./starter.js').StarterChoices} c
+ */
+async function startBlock(c) {
+  const gh = syncClient();
+  if (!gh) { tell(`${syncHint()} in Settings first: the block goes into your Rodillo account.`, 'Not signed in'); return false; }
+  const today = dkey(new Date()), lib = new Map((app.library || []).map((w) => [w.id, w]));
+  /** @type {import('./starter.js').BuiltBlock | null} */
+  let built = null;
+  try {
+    app.coachPlan = await gh.updatePlan((p) => {
+      built = buildBlock(c, { plan: p, library: lib, today, ftpKnown: ftpKnown(p, app.settings) });
+      applyBlock(p, built, lib, new Date().toISOString());
+    }, `Starter block: ${c.block}`);
+    ls.set('coachPlan', app.coachPlan);
+    applyLibrary();
+  } catch (e) {
+    logMsg('coach', `starter block not saved: ${e.message}`);
+    tell("Couldn't save the block. Check your connection and try again.", 'Not saved');
+    return false;
+  }
+  try { await gh.updateText(NOTES_PATH, (t) => blockNotes(t, built, c, today, lib), `Starter block: ${c.block}`); }
+  catch (e) { logMsg('coach', `coach notes not saved: ${e.message}`); } // the plan is what the rider rides; the notes can wait
+  const from = dayDate(built.start).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  toast(`${BLOCKS[c.block].name} is in your calendar: ${BLOCK_WEEKS} weeks from ${from}.`);
+  return true;
 }
 
 // ------------------------------------------------------------------ my workouts (built in the app)
@@ -788,6 +822,14 @@ async function switchAccount(here, user) {
   return true;
 }
 const sessionChecked = checkSession();
+// a tap asks the server again, at most every 30 s (shouldRecheck): an account the admin paused or deleted while the app
+// is open is signed out on the rider's next tap (any 401 goes through sessionEnded), not on the next reload
+let recheckAt = Date.now();
+document.addEventListener('pointerdown', () => {
+  if (!shouldRecheck({ last: recheckAt, now: Date.now(), riding: !!(app.session && !app.session.finished), signedIn: signedIn() })) return;
+  recheckAt = Date.now();
+  api.me().catch((e) => { if (e.status !== 401) logMsg('sync', `account check failed: ${e.message}`); });
+}, { capture: true, passive: true });
 /** Continue with Google: back to this page, where Settings > Sync shows how it went (takeSignIn). */
 async function startSignIn() {
   const here = location.pathname;
@@ -1176,26 +1218,37 @@ PHONE_MQ.addEventListener('change', () => { if (app.screen === 'ridepage' && rd.
 // ask() resolves true (OK) or false (Cancel, Esc, controller B, tap outside).
 // tell() is the one-button version. Never use alert/confirm/prompt in this app.
 // `body` = extra HTML under the text (the bike check's tiles), `nav(a)` = its own controller handling
-// (return true when it used the action), `wide` = a wider box.
+// (return true when it used the action), `wide` = a wider box. `danger` = the OK button in the problem color, focus on
+// Cancel. `typed` = a word the rider must type before OK works (Delete my account: DELETE), any case, spaces trimmed.
 let modalDone = null, modalFocus = 0, modalNav = null;
 const modalOpen = () => !!modalDone;
 const modalBtns = () => $$('#modal .modal-btns button:not(.hidden)');
-function ask(text, { title = '', ok = 'OK', cancel = 'Cancel', danger = false, body = '', nav = null, wide = false } = {}) {
+function ask(text, { title = '', ok = 'OK', cancel = 'Cancel', danger = false, body = '', nav = null, wide = false, typed = '' } = {}) {
   modalDone?.(false);
   $('#modal-title').textContent = title;
   $('#modal-text').textContent = text;
   $('#modal-text').classList.toggle('hidden', !text);
-  $('#modal-body').innerHTML = body;
-  $('#modal-body').classList.toggle('hidden', !body);
+  const field = typed ? `<label class="modal-typed"><span>Type <b>${esc(typed)}</b> to confirm</span><input id="modal-typed" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Type ${esc(typed)} to confirm"></label>` : '';
+  $('#modal-body').innerHTML = body + field;
+  $('#modal-body').classList.toggle('hidden', !body && !field);
   $('#modal .modal-box').classList.toggle('wide', wide);
   modalNav = nav;
   $('#modal-ok').textContent = ok;
+  $('#modal-ok').classList.toggle('danger', danger);
+  /** @type {HTMLButtonElement} */ ($('#modal-ok')).disabled = !!typed;
   $('#modal-cancel').textContent = cancel || '';
   $('#modal-cancel').classList.toggle('hidden', !cancel);
   $('#modal').classList.remove('hidden');
   // destructive questions start on Cancel so a stray A / Enter is harmless
   modalFocus = danger && cancel ? 0 : modalBtns().length - 1;
   setModalFocus();
+  if (typed) {
+    const f = /** @type {HTMLInputElement} */ ($('#modal-typed'));
+    const match = () => typedMatches(f.value, typed);
+    f.oninput = () => { /** @type {HTMLButtonElement} */ ($('#modal-ok')).disabled = !match(); };
+    f.onkeydown = (e) => { if (e.key === 'Enter' && match()) { e.preventDefault(); modalDone?.(true); } };
+    if (!app.usedNav) f.focus({ preventScroll: true });
+  }
   return new Promise((resolve) => {
     modalDone = (v) => { modalDone = null; modalNav = null; $('#modal').classList.add('hidden'); $$('#modal .focus').forEach((x) => x.classList.remove('focus')); resolve(v); };
   });
@@ -1218,7 +1271,7 @@ function modalAction(what, a) {
     case 'cancel': modalDone?.(btns.length < 2); break;
   }
 }
-$('#modal-ok').onclick = () => modalDone?.(true);
+$('#modal-ok').onclick = () => { if (!(/** @type {HTMLButtonElement} */ ($('#modal-ok')).disabled)) modalDone?.(true); };
 $('#modal-cancel').onclick = () => modalDone?.(false);
 $('#modal').addEventListener('click', (/** @type {ElementEvent} */ e) => { if (e.target.id === 'modal') modalDone?.(modalBtns().length < 2); });
 
@@ -1341,6 +1394,21 @@ async function leaveData() {
   if (afterSignOut({ riding: !!(app.session && !app.session.finished) }) === 'signin') location.replace(location.pathname);
   return true;
 }
+/**
+ * Delete my account (Settings > Account): asked with the danger style and DELETE typed, then the server deletes
+ * everything of this rider's (POST /api/account/delete), this browser forgets everything, and the page loads again on
+ * the sign-in page. Signing in again with the same Google account needs a new invite. False = cancelled or refused.
+ */
+async function deleteAccount() {
+  if (!(await ask('Your rides, plan, coach notes, workouts, bike photos and settings are deleted from Rodillo for good. This browser forgets everything too. To come back you need a new invite. Export your data first if you want a copy.',
+    { title: 'Delete your account?', ok: 'Delete my account', danger: true, typed: DELETE_WORD }))) return false;
+  try { await api.deleteAccount(); }
+  catch (e) { tell(deleteError(e), 'Not deleted'); return false; }
+  await forgetHere();
+  logMsg('sync', 'account deleted: everything removed from Rodillo and this browser');
+  location.replace(location.pathname); // no session now: the Worker serves the sign-in page
+  return true;
+}
 async function forgetHere() {
   for (const k of PRIVATE_KEYS) localStorage.removeItem(`rodillo.${k}`);
   try { await rides.clear(); await docs.clear(); } catch (e) { logMsg('app', `could not clear rides: ${e.message}`); }
@@ -1352,7 +1420,7 @@ async function forgetHere() {
   }
   logMsg('sync', 'signed out: private data removed from this browser');
 }
-initSettings({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData });
+initSettings({ app, saveSettings, ask, tell, setDevPop, account, syncClient, syncHint, startSignIn, refreshAfterSettings, leaveData, deleteAccount });
 initMusic({ app, makeAudio: () => new AudioContext() });
 initCountdown({ app, makeAudio: () => new AudioContext() });
 // tap sounds on the home screens, phone haptics (js/sound.js); ?hx=1 = the iPhone label overlays, for the smoke test
@@ -1419,8 +1487,8 @@ function setTab(t) {
 }
 $$('#tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 // ---- Today + Calendar (overview, hero, Next days, calendar): js/today.js
-initToday({ app, view: todayView, isPhone, syncClient, syncHint, startFree, startWorkout, openRide, setTab });
-initSetup({ app, saveSettings, connect, planToday, setTab, applyFocus });
+initToday({ app, view: todayView, isPhone, syncClient, syncHint, startFree, startWorkout, openRide, setTab, openStarter });
+initSetup({ app, saveSettings, connect, planToday, setTab, applyFocus, startBlock });
 // ---- controller and keyboard (action(), Ride buttons, hold to confirm, keys, home focus): js/controls.js
 initControls({ app, modalOpen, devPopOpen, setDevPop, setTab, TABS, startWorkout, rideAction, modalAction, renderRide, tooShort, endSession });
 $('#r-pause').onclick = () => { app.session?.togglePause(); renderRide(); };

@@ -16,10 +16,11 @@ const DOC_NAMES = new Set(['plan', 'workouts', 'mine', 'notes']);
  * @param {boolean} [o.signedIn]
  * @param {object} [o.limits]
  * @param {Record<string, Uint8Array>} [o.photos] model -> image bytes
+ * @param {'rider' | 'admin'} [o.role]
  */
-export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMITS, photos = {} } = {}) {
+export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMITS, photos = {}, role = 'rider' } = {}) {
   const state = {
-    signedIn, user: { ...USER }, limits: { ...limits },
+    signedIn, user: { ...USER }, limits: { ...limits }, role, deleted: false,
     /** @type {Map<string, { version: number, doc: any }>} */ docs: new Map(Object.entries(docs).map(([k, v]) => [k, { version: 1, doc: v }])),
     /** @type {Map<string, any>} */ rides: new Map(),
     photos: new Map(Object.entries(photos)),
@@ -42,7 +43,15 @@ export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMIT
     if (path === '/api/auth/sign-out' && method === 'POST') { state.signedIn = false; return json(200, { success: true }); }
     if (path === '/api/auth/sign-in/social' && method === 'POST') return json(200, { url: JSON.parse(text || '{}').callbackURL, redirect: true });
     if (!state.signedIn) return json(401, { error: 'signed_out' });
-    if (path === '/api/me') return json(200, { user: state.user, role: 'rider', limits: state.limits });
+    if (path === '/api/me') return json(200, { user: state.user, role: state.role, limits: state.limits });
+    if (path === '/api/account/delete' && method === 'POST') {
+      // as the Worker: the admin is refused, anything but { confirm: 'DELETE' } is a 400, then everything goes
+      if (state.role === 'admin') return json(403, { error: 'admin_account' });
+      if (JSON.parse(text || '{}').confirm !== 'DELETE') return json(400, { error: 'confirm' });
+      state.docs.clear(); state.rides.clear(); state.photos.clear();
+      Object.assign(state, { signedIn: false, deleted: true });
+      return json(200, { ok: true });
+    }
     if (path === '/api/rides' && method === 'GET') return json(200, index());
     if (path === '/api/rides/save') return save(text);
     if (path === '/api/rides/delete') {
