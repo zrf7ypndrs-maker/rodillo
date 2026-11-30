@@ -2529,9 +2529,9 @@ async function accountRun(viewport, label) {
   await press('#modal-ok');
   if (api.state.deleted || !api.doc('plan')) fail('the admin account was deleted');
   api.state.role = 'rider';
+  const reloaded = page.waitForEvent('load', { timeout: 10000 }); // the page loads again once the browser is wiped
   await open();
-  await page.waitForFunction(() => !localStorage.getItem('rodillo.account'), null, { timeout: 8000 }).catch(() => fail('the browser still has the account'));
-  await page.waitForLoadState('load');
+  await reloaded.catch(() => fail('the page did not load again after the delete'));
   if (!api.state.deleted || api.doc('plan') || api.index().rides.length) fail('the account was not deleted on the server');
   const left = await page.evaluate(() => Object.keys(localStorage).filter((k) => /account|coachPlan|remoteIndex|mineDoc|settingsPending/.test(k)));
   if (left.length) fail(`left in this browser: ${left}`);
