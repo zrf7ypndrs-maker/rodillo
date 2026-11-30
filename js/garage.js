@@ -230,12 +230,12 @@ function garListHtml() {
       <button type="button" class="gar-more" data-details="${esc(b.id)}">See details</button>
     </div>`;
   });
-  // built-in bikes that were removed can come back
+  // the known models anyone can add (presets; a new rider's garage starts empty)
   const have = new Set(g.map((b) => b.model).filter(Boolean));
   const full = g.length >= MAX_BIKES;
   if (!full) for (const [k, m] of Object.entries(BIKE_MODELS)) if (!have.has(k)) {
     const b = bikeFromModel(k);
-    tiles.push(`<div class="gar-tile gone"><button type="button" class="gar-pick" data-addmodel="${k}">${artFor(b)}<span class="gar-name">${esc(m.name)}</span><span class="gar-line">Add it back to the garage</span></button></div>`);
+    tiles.push(`<div class="gar-tile gone"><button type="button" class="gar-pick" data-addmodel="${k}">${artFor(b)}<span class="gar-name">${esc(m.name)}</span><span class="gar-line">Add to the garage</span></button></div>`);
   }
   if (!full) tiles.push('<button type="button" class="gar-add" id="gar-custom" aria-label="Custom bike"><span class="gar-plus" aria-hidden="true">+</span><span class="gar-name">Custom bike</span><span class="gar-line">Your own weight and wheel</span></button>');
   return `<div class="gar-grid" role="radiogroup" aria-label="Bikes">${tiles.join('')}</div>

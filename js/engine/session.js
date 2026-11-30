@@ -14,8 +14,8 @@ const AIM_AVG_S = 5;     // slope power target: judged on the same 5 s average t
 const AIM_SETTLE_S = 10; // time to find the gear at the start of a slope step before the power card says anything
 
 export const DEFAULT_SETTINGS = {
-  ftp: 200,
-  riderKg: 77,
+  ftp: 150,             // neutral start for a new rider (first-run asks; a ramp test finds it)
+  riderKg: 75,
   bikeKg: 9,
   bikeSpec: null,        // { type, material, front, rear, build } (engine/bikes.js) when bikeKg is estimated; null = typed
   cda: 0.32,
@@ -36,12 +36,13 @@ export const DEFAULT_SETTINGS = {
   painVision: 'full',    // 'off' | 'subtle' | 'full': edges blur near the end of hard reps (js/pain.js)
   riderName: '',         // the coach uses it in messages ({name})
   trainerShifting: 'auto', // 'auto' = in the trainer when it speaks the Zwift protocol, else in Rodillo; 'app' = always Rodillo
-  garage: null,          // saved bikes (engine/garage.js); null = the built-in garage, not edited yet
+  garage: null,          // saved bikes (engine/garage.js); null = none yet (a new rider's empty garage)
   bike: '',              // id of the garage bike in use ('' = none: weight and wheel as set)
   climbDetail: {},       // real climbs: detail level per workout id (js/engine/climb.js), only when not the climb's default
   titleMusic: 'normal',  // 'normal' | 'soft' | 'off': the home screens' music loop (js/music.js)
   countdownSound: 'on',  // 'on' | 'soft' | 'off': the last 3 s of a step and the next one's start (js/countdown.js)
   taps: 'all',           // 'all' | 'sound' | 'haptic' | 'off': tap sounds and phone haptics on the home screens (js/sound.js)
+  setup: '',             // 'done' once first-run setup is finished (js/setup.js; synced, so every device skips it)
 };
 
 // The trim carried from one ride to the next stays small: it only has to cancel the trainer's own drag. A large

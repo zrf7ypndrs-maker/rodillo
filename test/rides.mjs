@@ -38,6 +38,9 @@ function snapshot(s) {
 
 /** Rides one scenario. A library workout comes from the recording `rec` when replaying (editing the library never
  *  moves a recording) and from its file when recording. Returns the recording's content. */
+// The rides were recorded when DEFAULT_SETTINGS had ftp 200 and riderKg 77 (Agustín's numbers, launch session 5 made
+// the defaults neutral): a ride that leaves them out rides with those, so the recordings stay what they were.
+const RECORDED_WITH = { ftp: 200, riderKg: 77 };
 function ride(sc, rec) {
   const workout = !sc.workoutFile ? sc.workout ?? null : rec ? rec.workout
     : JSON.parse(fs.readFileSync(new URL(`../workouts/${sc.workoutFile}`, import.meta.url), 'utf8'));
@@ -51,7 +54,7 @@ function ride(sc, rec) {
   let clock = T0;
   Date.now = () => clock;
   try {
-    const s = new Session({ trainer: tr, hr, settings: structuredClone(settings), ...(workout ? { workout: structuredClone(workout) } : {}) });
+    const s = new Session({ trainer: tr, hr, settings: structuredClone({ ...RECORDED_WITH, ...settings }), ...(workout ? { workout: structuredClone(workout) } : {}) });
     const events = [];
     const emit = s.emit.bind(s);
     s.emit = (ev, ...a) => { events.push(a.length ? [ev, ...structuredClone(a)] : [ev]); emit(ev, ...a); };

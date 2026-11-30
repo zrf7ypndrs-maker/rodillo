@@ -2,8 +2,9 @@
 // Bike garage and gearings (Nov 12, Agustín: "bike could just mean weight and wheel size").
 //
 // A bike is what can't change during a ride: weight and wheel. Picking one copies bikeKg, bikeSpec and wheelCirc
-// into settings. bike = { id, name, model?, bikeKg, bikeSpec, wheel }. settings.garage = [bike] (null = the
-// built-in two), settings.bike = id in use ('' = none: weight and wheel as set).
+// into settings. bike = { id, name, model?, bikeKg, bikeSpec, wheel }. settings.garage = [bike] (null = empty: a new
+// rider starts with no bikes since launch session 5; before, null was Agustín's two Canyons), settings.bike = id in
+// use ('' = none: weight and wheel as set). The known models stay as presets anyone can add.
 //
 // Gearing is a separate choice that can change any time, mid-ride too: settings.drivetrain (+ customDrivetrain)
 // and settings.shiftStyle. The built-in gearings are the two Canyons' stock drivetrains and Zwift's 24 virtual
@@ -59,7 +60,8 @@ export function bikeFromModel(model, id = model) {
   return { id, name: m.name, model, bikeKg: m.bikeKg, bikeSpec: null, wheel: m.wheel };
 }
 
-export const DEFAULT_GARAGE = Object.keys(BIKE_MODELS).map((m) => bikeFromModel(m));
+/** The garage a rider starts with: empty (first-run setup adds their bike). */
+export const DEFAULT_GARAGE = [];
 
 /** A bike with known keys; null if it can't be repaired. Old bikes (with gearing) take their wheel from it. */
 export function cleanBike(b) {
@@ -78,7 +80,7 @@ export function cleanBike(b) {
 }
 
 /**
- * The garage from settings, cleaned. A missing garage is the default one; an empty list stays empty.
+ * The garage from settings, cleaned. A missing garage is the default (empty) one.
  * @param {Partial<Settings>} [settings]
  */
 export function garageOf(settings = {}) {

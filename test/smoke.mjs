@@ -1309,7 +1309,7 @@ async function rideRun() {
   await ctx.close();
 
   // ramp test: the workout's messages over the chart, then the "Here we go" takeover on step 1
-  const RT = LIB.find((w) => w.id === 'ramp-test'), rt = flatten(RT), msgs = RT.steps[0].messages;
+  const RT = LIB.find((w) => w.id === 'ramp-test'), rt = flatten(RT, FTP), msgs = RT.steps[0].messages;
   await ride('ramp test', fromLibrary(RT.name, 'erg'));
   await run(1000);
   expect('first workout message', (await screen()).msg, msgs[0].text);
@@ -1822,10 +1822,16 @@ async function run(viewport, label) {
 
     // Garage (js/garage.js): Bikes / Gearing tabs, a bike's details, a custom bike and a new gearing, both cancelled
     const saved = () => page.evaluate(() => JSON.stringify(JSON.parse(localStorage.getItem('rodillo.settings') || '{}').garage ?? null));
-    const before = await saved();
     const shown = (sel) => page.waitForFunction((s) => { const el = document.querySelector(s); return el && !el.closest('.hidden'); }, sel, { timeout: 3000 });
     await page.click('#btn-garage');
     await shown('#garage-form .gar-tile');
+    // a new rider's garage is empty (launch session 5): the known models are presets to add, then Custom bike
+    if (await page.locator('#garage-form .gar-more[data-details]').count()) throw new Error('garage: a new rider already has bikes');
+    const presets = await page.$$eval('#garage-form .gar-tile.gone', (ts) => ts.map((t) => t.querySelector('.gar-line').textContent));
+    if (!presets.length || presets.some((x) => x !== 'Add to the garage')) throw new Error(`garage: presets ${JSON.stringify(presets)}`);
+    await page.click('#garage-form [data-addmodel]');
+    await shown('#garage-form .gar-more[data-details]');
+    const before = await saved();
     const tiles = await page.locator('#garage-form .gar-tile').count();
     await page.click('#gar-tabs button[data-gtab="gearing"]');
     await shown('#gearing-form #gear-all');
@@ -1854,7 +1860,7 @@ async function run(viewport, label) {
     if (await saved() !== before) throw new Error('garage: Cancel saved something');
     await page.keyboard.press('Escape');
     await page.waitForSelector('#garage.hidden', { state: 'attached', timeout: 3000 });
-    ok(`${label}: Garage: Bikes / Gearing, details, custom bike and new gearing cancelled`);
+    ok(`${label}: Garage: starts empty with presets to add; Bikes / Gearing, details, custom bike and new gearing cancelled`);
 
     // Settings: every tab shows only its own pane; a change in each tab is saved, shows again after reopening,
     // and is put back the same way (so the demo ride below rides the usual settings)

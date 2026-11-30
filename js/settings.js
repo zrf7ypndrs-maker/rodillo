@@ -32,8 +32,9 @@ import { accountRow, signInError } from './sync.js';
 /** @type {Deps['leaveData']} */ let leaveData;
 
 // One tab per section. Number fields: [key, label, step, mult, help, offset].
-// Resting HR for scoring imported rides without power: Agustín's 60-day WHOOP average (56.8) on Nov 28, when WHOOP left the app.
-const REST_HR = 56;
+// Resting HR for scoring imported rides without power: a typical adult's 60 bpm (launch session 5; was Agustín's own
+// 60-day WHOOP average, 56, from Nov 28 when WHOOP left the app).
+const REST_HR = 60;
 
 const SET_TABS = {
   rider: [['ftp', 'FTP (W)', 1], ['riderKg', 'Rider weight (kg)', 0.1]],

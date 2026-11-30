@@ -106,7 +106,7 @@ const ok = (name) => { n++; console.log('ok -', name); };
 const W = (id) => JSON.parse(fs.readFileSync(new URL(`../workouts/${id}.json`, import.meta.url)));
 const log = [];
 const phone = { on: false };
-const app = { screen: 'ride', settings: { ...DEFAULT_SETTINGS }, demo: true, controllers: [{ vibrate: () => log.push('vibrate') }], rows: [], session: null };
+const app = { screen: 'ride', settings: { ...DEFAULT_SETTINGS, ftp: 200 }, demo: true, controllers: [{ vibrate: () => log.push('vibrate') }], rows: [], session: null };
 const look = () => ({ INK: 'ink', MUTED: 'muted', RULE: 'rule', FTP_LINE: 'ftpline', HR_LINE: 'hrline', TOK: { sheet: 'sheet' } });
 initRide({
   app, isPhone: () => phone.on, renderPhone: (s) => log.push(`renderPhone ${s.name}`), setDevPop: (v) => log.push(`setDevPop ${v}`), look,

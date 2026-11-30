@@ -416,21 +416,25 @@ import { DRIVETRAINS as DTS, Gearbox as GB } from '../js/engine/drivetrain.js';
   assert.deepEqual(lux.rings, [32]); assert.deepEqual(lux.cogs, [10, 12, 14, 16, 18, 21, 24, 28, 32, 38, 44, 52]); assert.equal(lux.wheel, 2.32);
   assert.deepEqual(aero.rings, [36, 52]); assert.equal(aero.cogs.at(-1), 34);
   // a bike is weight and wheel (Nov 12)
-  assert.equal(DEFAULT_GARAGE.length, 2);
-  assert.equal(bikeLine(DEFAULT_GARAGE[0]), '13.1 kg · 29 x 2.4');
-  assert.equal(bikeLine(DEFAULT_GARAGE[1]), '8.1 kg · 700 x 25c');
-  assert.ok(!('drivetrain' in DEFAULT_GARAGE[0]));
-  // no garage in settings = the built-in one; an emptied garage stays empty; junk and duplicates are dropped
-  assert.equal(garageOf({}).length, 2);
+  const MODELS = Object.keys(BIKE_MODELS).map((m) => bikeFromModel(m));
+  assert.equal(bikeLine(MODELS[0]), '13.1 kg · 29 x 2.4');
+  assert.equal(bikeLine(MODELS[1]), '8.1 kg · 700 x 25c');
+  assert.ok(!('drivetrain' in MODELS[0]));
+  // a new rider's garage is empty (launch session 5: Agustín's two Canyons were everyone's default); junk and
+  // duplicates are dropped
+  assert.deepEqual(DEFAULT_GARAGE, []);
+  assert.equal(garageOf({}).length, 0);
+  assert.equal(garageOf({ garage: null }).length, 0);
   assert.equal(garageOf({ garage: [] }).length, 0);
-  assert.equal(garageOf({ garage: [DEFAULT_GARAGE[0], DEFAULT_GARAGE[0], { name: 'no id' }, null] }).length, 1);
+  assert.equal(garageOf({ garage: MODELS }).length, 2);
+  assert.equal(garageOf({ garage: [MODELS[0], MODELS[0], { name: 'no id' }, null] }).length, 1);
   assert.equal(cleanBike({ id: 'c', bikeKg: 11.04, wheel: 2.2 }).bikeKg, 11);
   assert.equal(cleanBike({ id: 'c', wheel: 9 }).wheel, 2.105); // nonsense wheel: road
   // older bikes (with gearing) take their wheel from it
   assert.equal(cleanBike({ id: 'c', drivetrain: 'custom', customDrivetrain: { rings: [40], cogs: [10, 12, 14, 16, 18], wheel: 2.2 } }).wheel, 2.2);
   assert.equal(cleanBike({ id: 'c', drivetrain: 'mtb-1x12-shimano-32' }).wheel, 2.32);
   // picking a bike sets weight and wheel, never the gearing; '' or an unknown id puts no bike in use
-  let st = { drivetrain: 'zwift-24', shiftStyle: 'sram', bikeKg: 9, bikeSpec: { type: 'road' }, wheelCirc: 2.105, garage: null, bike: '' };
+  let st = { drivetrain: 'zwift-24', shiftStyle: 'sram', bikeKg: 9, bikeSpec: { type: 'road' }, wheelCirc: 2.105, garage: MODELS, bike: '' };
   assert.equal(currentBike(st), null);
   st = { ...st, ...selectBike(st, 'canyon-lux-trail-cf-7') };
   assert.equal(st.bikeKg, 13.1); assert.equal(st.bikeSpec, null); assert.equal(st.wheelCirc, 2.32);
@@ -438,6 +442,7 @@ import { DRIVETRAINS as DTS, Gearbox as GB } from '../js/engine/drivetrain.js';
   assert.equal(currentBike(st).name, 'Canyon Lux Trail CF 7');
   assert.deepEqual(selectBike(st, 'nope'), { bike: '' });
   // ids
+  assert.equal(newBikeId(MODELS), 'bike');
   assert.equal(newBikeId(DEFAULT_GARAGE), 'bike');
   assert.equal(newBikeId([{ id: 'bike' }, { id: 'bike-2' }]), 'bike-3');
   assert.equal(bikeFromModel('nope'), null);
