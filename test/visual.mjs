@@ -15,6 +15,11 @@ import { chromium } from 'playwright-core';
 import { buildRide } from '../js/stats.js';
 import { flatten } from '../js/engine/workout.js';
 import { fakeApi, USER } from './fake-api.mjs';
+import { BIKE_MODELS, bikeFromModel } from '../js/engine/garage.js';
+
+// The rider the scenes were captured with before launch session 5 made DEFAULT_SETTINGS neutral (FTP 200, 77 kg, the
+// two Canyon models in the garage), so the shots compare the look, not the defaults; first-run is done.
+const RIDER = { ftp: 200, riderKg: 77, garage: Object.keys(BIKE_MODELS).map((m) => bikeFromModel(m)), setup: 'done' };
 
 const root = path.resolve(new URL('..', import.meta.url).pathname);
 const args = process.argv.slice(2);
@@ -85,12 +90,13 @@ const ACCOUNT = JSON.stringify({ ...USER, role: 'rider' });
 
 // before any page script: theme, sign-in, the cached copy of the ride index (so the first draw has it), and a
 // seeded Math.random (mulberry32) so the demo trainer's noise and the launch puffs are the same every run
-function seed([theme, index, account]) {
+function seed([theme, index, account, rider]) {
   let a = 0x5eed;
   Math.random = () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   if (sessionStorage.getItem('visual.seeded')) return; // once per context: the app's own writes stand after that
   sessionStorage.setItem('visual.seeded', '1');
   localStorage.setItem('rodillo.theme', JSON.stringify(theme));
+  localStorage.setItem('rodillo.settings', JSON.stringify(rider));
   if (!account) return;
   localStorage.setItem('rodillo.account', account);
   localStorage.setItem('rodillo.remoteIndex', JSON.stringify(index));
@@ -106,7 +112,7 @@ async function context(look, { index = INDEX, clock = 'fixed', at = NOW, signedO
   await ctx.route((url) => url.pathname.endsWith('/plans/current.json'), (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(PLAN) }));
   await api.route(ctx);
   await ctx.route((url) => url.pathname === `/api/rides/${VO2.id}`, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(VO2_DOC) }));
-  await ctx.addInitScript(seed, [look.theme, index, signedOut ? '' : ACCOUNT]);
+  await ctx.addInitScript(seed, [look.theme, index, signedOut ? '' : ACCOUNT, RIDER]);
   if (clock === 'paused') await ctx.clock.install({ time: at });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${look.w} ${look.theme}: ${e.message}`));

@@ -4,7 +4,8 @@ The Rodillo backend: one Cloudflare Worker (`rodillo-api`, at https://rodillo-ap
 cutover) with D1 and R2. Built in launch session 1: sign-in with Google through Better Auth, invite-only sign-up,
 the /join page. Session 2: the admin role, the /admin invite page, and the app itself served from this Worker.
 Session 3: the data API (rides, plan, workouts, notes; `API.md`). Session 4: bike photos, and the app on this
-Worker reads and writes everything through the API (`js/api-sync.js`). Plan and handoff notes: the "Rodillo: public launch
+Worker reads and writes everything through the API (`js/api-sync.js`). Session 5: the whole app behind sign-in (the
+root is the sign-in page without a session). Plan and handoff notes: the "Rodillo: public launch
 plan" doc in the claude.ai project.
 
 ## Commands (in server/)
@@ -24,8 +25,10 @@ plan" doc in the claude.ai project.
 
 ## Layout
 - `src/index.js` routes: `/api/auth/*` Better Auth, `GET /api/invite?code=` (what /join shows before Google),
-  `/api/health`, `/api/admin/*` (src/admin.js), `GET /admin` (src/pages.js); everything else is a static file from
-  `.site/` (the app at /, /join, the admin scripts), served before the Worker runs.
+  `/api/health`, `/api/admin/*` (src/admin.js), `GET /admin` (src/pages.js), and the app's HTML (`APP_PAGES`: `/`,
+  `/index.html`, `/index`, listed in wrangler.toml's `run_worker_first` so they reach the Worker first): the app with a
+  session, `signInPage()` without one. Everything else is a static file from `.site/` (the app's JS, CSS, sounds and
+  workouts, /privacy, /join, the admin and sign-in scripts), served before the Worker runs.
 - `src/admin.js` roles and the invite endpoints (POST only, same origin, JSON): `/api/admin/invites` (list),
   `/invites/create` `{ email?, days? }`, `/invites/revoke` `{ code }`. `src/pages.js` the /admin and "not allowed"
   pages. Browser side: `public/admin.js`, words in `public/admin-view.js` (pure, tested), `public/admin.css`.
@@ -97,3 +100,15 @@ plan" doc in the claude.ai project.
 - **Signed in = a Rodillo session**, learned from `/api/me` and kept on the device as `rodillo.account`, so the app
   draws before the network answers. A 401 marks it ended (nothing wiped, "Sign in again"); Sign out ends the session
   here (`POST /api/auth/sign-out`) and then wipes the browser.
+
+## Decisions (session 5, Nov 29, 2026)
+- **The whole app behind sign-in** (decided Nov 29): only the app's HTML goes through the Worker, so a visit costs one
+  Worker request and one session check (2 D1 queries, about 1 to 2 ms of CPU); JS, CSS and the rest stay free static
+  files. Signed out, a forged cookie, a revoked session (signed out elsewhere) or an expired one all get the sign-in
+  page; the app's HTML goes out `private, no-cache` with `vary: cookie`.
+- **The sign-in page** is rendered by the Worker (`signInPage()`, admin.css look, no inline styles under the page CSP);
+  its words come from `public/signin-view.js` (pure, tested) after Google returns to `/?signin=failed&error=<code>`.
+- **/join lands in the app**: Continue with Google returns to `/?signin=done`, where a new rider's first-run starts.
+- **whoop.html is not on this address** (GitHub-only page, WHOOP paused); `privacy.html` stays public (Google's consent
+  screen links to it). Its text is still the github.io one: session 6 rewrites it.
+
