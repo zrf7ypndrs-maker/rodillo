@@ -202,6 +202,8 @@ export async function renderTraining() {
   $('#tab-training').classList.toggle('locked', locked);
   if (locked) {
     $('#sync-status').innerHTML = `Your training history is private. ${syncHint()} in <a href="#" data-open-settings="sync">Settings</a> to see it.`;
+    // what was drawn signed in goes too: hidden by .locked, but still in the page until a reload
+    for (const id of ['training-cards', 'chart-load', 'chart-weekly', 'chart-curve', 'chart-zones', 'ride-table']) $(`#${id}`).innerHTML = '';
     return;
   }
   const rows = await trainingRows();

@@ -2196,6 +2196,7 @@ async function twoDevicesRun() {
   await p.click('#settings [data-close]');
   await p.click('#tabs button[data-tab="training"]');
   await p.waitForFunction(() => document.querySelector('#tab-training').classList.contains('locked'), null, { timeout: 3000 }).catch(() => fail('phone Training not locked after sign-out'));
+  if (await p.locator('#ride-table [data-ride]').count() || await shownNow(p, '#training-cards')) fail('phone Training shows the history after sign-out');
   await p.click('#tabs button[data-tab="today"]');
   await p.waitForFunction(() => /Signed out: your plan and history are private/.test(document.querySelector('#today .plan-src')?.textContent || ''), null, { timeout: 3000 }).catch(() => fail('phone Today not signed out'));
   await p.click('#btn-garage');
