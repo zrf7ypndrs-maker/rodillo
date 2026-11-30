@@ -22,6 +22,7 @@ import { initGarage, openGarage, openGearing, dtSpec, forgetBikePhotos } from '.
 import { initSettings, numField, detectTrainer, shiftLine, renderAccount, takeSignIn } from './settings.js';
 import { initTraining, renderTraining } from './training.js';
 import { initLibrary, renderLibrary, setWoKind, refreshGradeRanges, cutClimb, gradeBand } from './library.js';
+import { initSetup, openSetup, setupOpen, refreshSetup, needsSetup } from './setup.js';
 import { initToday, renderHero, renderWeek, renderCalendar, refreshPlanViews, trainingRows, planDone, BIKE_ICO } from './today.js';
 import { $, $$, esc, toast, placeInk, inkObserver, slideIn } from './ui.js';
 import { profileSvg } from './profile.js';
@@ -143,6 +144,7 @@ function bindDevice(d) {
   if (d._bound) return;
   d._bound = true;
   d.on('state', renderDevices);
+  d.on('state', refreshSetup); // first-run's trainer step shows the connection
   d.on('battery', renderDevices);
   if (d.kind === 'trainer') {
     d.useZwift = app.settings.trainerShifting !== 'app';
@@ -274,12 +276,14 @@ async function loadCoachData() {
     app.mineDoc = m?.json || emptyMine();
     ls.set('mineDoc', app.mineDoc);
     reconcileSettings();
+    const fresh = needsSetup(app.coachPlan, app.settings); // before this device's own setting changes reach the plan
     await flushSettings(gh);
     ls.set('coachPlan', app.coachPlan);
     ls.set('coachWorkouts', app.coachWorkouts);
     app.coachError = null;
     applyLibrary();
     flushMine(gh);
+    if (fresh && !setupOpen() && app.screen === 'home' && !app.session) openSetup();
   } catch (e) {
     app.coachError = e.message;
     logMsg('coach', `could not load coach data: ${e.message}`);
@@ -289,10 +293,10 @@ async function loadCoachData() {
 
 /**
  * An account with no plan yet: create an empty one, so settings sync has somewhere to go and the home screen doesn't
- * fall back to the public sample plan. Version 0 creates it; if another device created it first (409) that one is used.
+ * fall back to the public sample plan. A plan made here marks a new rider: first-run setup opens (js/setup.js). Version 0 creates it; if another device created it first (409) that one is used.
  */
 async function starterPlan(gh) {
-  const plan = { name: 'My plan', ftp: app.settings.ftp, days: {} };
+  const plan = { name: 'My plan', ftp: app.settings.ftp, days: {}, setup: 'new' }; // setup: first-run shows (js/setup.js)
   try { await gh.putJson(PLAN_PATH, plan, 'Start my plan', 0); }
   catch (e) { if (e.status !== 409) throw e; return e.body?.doc || null; }
   logMsg('coach', 'created a starter plan');
@@ -366,6 +370,17 @@ async function declineTestFtp(rideId) {
     app.coachPlan = await gh.updatePlan((p) => { p.ftpDeclinedAt = new Date().toISOString(); }, `FTP kept after ramp test ${rideId.slice(0, 10)}`);
     ls.set('coachPlan', app.coachPlan);
   } catch (e) { logMsg('coach', `could not record kept FTP: ${e.message}`); }
+}
+
+/** First-run's "start with a ramp test": the workout on today in the rider's plan, unless today already has one. */
+async function planToday(id) {
+  const gh = syncClient(), day = dkey(new Date());
+  if (!gh) return;
+  try {
+    app.coachPlan = await gh.updatePlan((p) => { p.days ||= {}; if (!p.days[day]) p.days[day] = id; }, `First-run: ${id} on ${day}`);
+    ls.set('coachPlan', app.coachPlan);
+    applyLibrary();
+  } catch (e) { logMsg('coach', `could not put ${id} on today: ${e.message}`); }
 }
 
 // ------------------------------------------------------------------ my workouts (built in the app)
@@ -1403,6 +1418,7 @@ function setTab(t) {
 $$('#tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 // ---- Today + Calendar (overview, hero, Next days, calendar): js/today.js
 initToday({ app, view: todayView, isPhone, syncClient, syncHint, startFree, startWorkout, openRide, setTab });
+initSetup({ app, saveSettings, connect, planToday, setTab, applyFocus });
 // ---- controller and keyboard (action(), Ride buttons, hold to confirm, keys, home focus): js/controls.js
 initControls({ app, modalOpen, devPopOpen, setDevPop, setTab, TABS, startWorkout, rideAction, modalAction, renderRide, tooShort, endSession });
 $('#r-pause').onclick = () => { app.session?.togglePause(); renderRide(); };

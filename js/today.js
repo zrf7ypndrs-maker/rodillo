@@ -265,6 +265,50 @@ export function heroNums(w, work, v) {
 }
 
 /** Today: a full-width card in the color of the day's main effort, with Start up front and Free ride as the second choice. */
+/**
+ * True when a signed-in rider's plan has nothing on any day from today on (a new rider, or a plan that ran out):
+ * Today then says "No plan yet" instead of "Nothing planned".
+ * @param {import('./types.js').Plan | null | undefined} plan @param {string} today day key
+ */
+export function planEmpty(plan, today) {
+  return !Object.entries(plan?.days || {}).some(([k, x]) => k >= today && !!x);
+}
+
+/**
+ * Today's hero with no workout: strength, rest, nothing planned, or (signed in, `planEmpty`) no plan yet with Free
+ * ride and the Workouts library. `free` = the Start free ride button. `#hero-starter` is where session 6 puts "Pick a
+ * starter block" (empty until then).
+ * @param {DayInfo} today @param {string} date @param {TodayView} v @param {boolean} signedIn @param {string} free
+ */
+export function heroOffBody(today, date, v, signedIn, free) {
+  const done = today.done ? `<div class="hero-done"><span class="ck">&#10003;</span> ${esc(today.done.name)} &middot; ${today.done.tss} TSS<button class="ghost small hero-done-see" data-ride="${esc(today.done.id)}">See ride</button></div>` : '';
+  const top = `<div class="hero-top"><b>Today</b><span>${date}</span></div>`;
+  if (signedIn && v.plan && !today.kind && planEmpty(v.plan, v.today)) {
+    return `<div class="hero-main">
+        <div class="hero-text">
+          ${top}
+          <h2 class="hero-name">No plan yet</h2>
+          <p class="hero-desc">Ride free, or pick a workout from the library.</p>
+          ${done}
+          <div class="hero-starter" id="hero-starter"></div>
+        </div>
+        <div class="hero-btns">${free}<button class="ghost hero-lib" id="hero-library"><span class="hs-label">Workouts<span class="wide-only"> library</span></span></button></div>
+      </div>`;
+  }
+  const [name, sub] = today.kind === 'strength' ? ['Strength day', 'Gym day, no ride planned.']
+    : today.kind === 'rest' ? ['Rest day', 'Nothing planned. Spin easy if you feel like it.']
+    : [v.plan ? 'Nothing planned' : 'No plan loaded', 'Set the grade with D-pad up/down and ride it with your gears.'];
+  return `<div class="hero-main">
+        <div class="hero-text">
+          ${top}
+          <h2 class="hero-name">${name}</h2>
+          <p class="hero-desc">${sub}</p>
+          ${done}
+        </div>
+        <div class="hero-btns">${free}</div>
+      </div>${heroCoach(today, v)}`;
+}
+
 export function renderHero() {
   const el = $('#today');
   const v = view();
@@ -305,25 +349,14 @@ export function renderHero() {
       </div>
       <div class="hero-prof prof-hover">${profileSvg(w, v.prof, 1000, 100)}</div>
       ${heroCoach(today, v)}`;
-  } else {
-    const [name, sub] = today.kind === 'strength' ? ['Strength day', 'Gym day, no ride planned.']
-      : today.kind === 'rest' ? ['Rest day', 'Nothing planned. Spin easy if you feel like it.']
-      : [app.plan ? 'Nothing planned' : 'No plan loaded', 'Set the grade with D-pad up/down and ride it with your gears.'];
-    body = `<div class="hero-main">
-        <div class="hero-text">
-          <div class="hero-top"><b>Today</b><span>${date}</span></div>
-          <h2 class="hero-name">${name}</h2>
-          <p class="hero-desc">${sub}</p>
-          ${today.done ? `<div class="hero-done"><span class="ck">&#10003;</span> ${esc(today.done.name)} &middot; ${today.done.tss} TSS<button class="ghost small hero-done-see" data-ride="${esc(today.done.id)}">See ride</button></div>` : ''}
-        </div>
-        <div class="hero-btns">${free(true)}</div>
-      </div>${heroCoach(today, v)}`;
-  }
+  } else body = heroOffBody(today, date, v, !!syncClient(), free(true));
   el.innerHTML = `${src}<section class="hero ${w ? '' : 'nowo'}${body.includes('hero-nums') ? ' has-nums' : ''}" style="--c:${w ? workoutColor(w, v) : 'transparent'}" aria-label="Today">${body}</section>`;
   $('#btn-free').onclick = (e) => startFree(/** @type {HTMLElement} */ (e.currentTarget));
   el.querySelectorAll('.hero-done-see').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => openRide(b.dataset.ride)));
   const s = $('#hero-start');
   if (s) s.onclick = () => startWorkout(w, 1, s);
+  const lib = $('#hero-library');
+  if (lib) lib.onclick = () => setTab('workouts');
   if (w) bindProfileHover(el.querySelector('.hero-prof'), w, v.prof);
 }
 

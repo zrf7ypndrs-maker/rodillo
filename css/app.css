@@ -1390,12 +1390,56 @@ html:has(#home.active) .b-foot { border-top: none; background: color-mix(in srgb
   -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6); }
 html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent; background: var(--sheet); }
 
+/* ---- first-run setup (js/setup.js): one question per screen over the home screen, for a new rider */
+.setup { position: fixed; inset: 0; z-index: 36; overflow: auto; background: var(--paper); display: flex; justify-content: center; align-items: flex-start; padding: 8vh 20px 40px; }
+html.setup-on { overflow: hidden; }
+.su-card { width: 100%; max-width: 540px; background: var(--sheet); border-radius: 16px; box-shadow: var(--card-shadow, none); padding: 28px 28px 24px; }
+.su-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.su-step { font-size: 13.5px; font-weight: 650; color: var(--muted); }
+.su-dots { display: flex; gap: 6px; }
+.su-dots i { width: 22px; height: 4px; border-radius: 2px; background: var(--rule); }
+.su-dots i.on { background: var(--ink); }
+.su-card h2 { margin: 0 0 8px; font-size: 26px; font-weight: 800; font-stretch: 112%; letter-spacing: -0.02em; line-height: 1.12; }
+.su-help { margin: 0 0 20px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+.su-body { display: flex; flex-direction: column; gap: 12px; }
+.su-text { width: 100%; font-size: 20px; font-weight: 650; padding: 13px 16px; border-radius: 12px; border: 1.5px solid var(--rule); background: var(--paper); }
+.su-num { display: flex; align-items: center; gap: 10px; }
+.su-num > button { flex: none; width: 54px; height: 54px; padding: 0; font-size: 26px; font-weight: 700; line-height: 1; }
+.su-field { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: center; gap: 6px; border-radius: 12px; border: 1.5px solid var(--rule); background: var(--paper); padding: 6px 14px; }
+.su-field input { width: 5ch; min-width: 0; border: 0; background: transparent; text-align: right; font-family: var(--num); font-size: 36px; font-weight: 720; font-stretch: 80%; font-variant-numeric: tabular-nums; padding: 0; }
+.su-field input:focus { outline: none; }
+.su-field span { font-size: 17px; font-weight: 650; color: var(--muted); }
+.su-field:focus-within { border-color: var(--ink); }
+.su-alt { align-self: flex-start; }
+.su-alt.on { border-color: var(--ink); }
+.su-list { display: flex; flex-direction: column; gap: 14px; max-height: 48vh; overflow: auto; margin: 0 -6px; padding: 2px 6px; }
+.su-group { display: flex; flex-direction: column; gap: 6px; }
+.su-gh { font-size: 12.5px; font-weight: 700; letter-spacing: .04em; color: var(--muted); margin: 2px 2px 0; }
+.su-choice { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; text-align: left; border-radius: 12px; padding: 12px 16px; background: var(--paper); }
+.su-choice.on { border-color: var(--ink); background: var(--sheet); }
+.su-cn { font-weight: 650; }
+.su-cl { flex: none; font-size: 13.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.su-connect { align-self: flex-start; }
+.su-btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.su-btns button { padding: 12px 24px; }
+.su-btns button:disabled { opacity: .45; cursor: default; transform: none; }
+.setup button.focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+
 /* =====================================================================
    PHONE (touch screens only, so desktop Chrome never changes).
    Keep this query identical to PHONE_MQ in js/app.js.
    ===================================================================== */
 .rp { display: none; }
 @media (pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 520px) {
+  /* first-run setup: the whole screen, safe areas, big targets */
+  .setup { padding: max(16px, env(safe-area-inset-top)) 0 0; background: var(--sheet); }
+  .su-card { max-width: none; border-radius: 0; box-shadow: none; padding: 16px 18px 0; min-height: 100%; display: flex; flex-direction: column; }
+  .su-card h2 { font-size: 25px; }
+  .su-body { flex: 1; }
+  .su-list { max-height: none; overflow: visible; }
+  .su-choice { padding: 14px 16px; }
+  .su-btns { position: sticky; bottom: 0; margin: 18px -18px 0; padding: 12px 18px max(12px, env(safe-area-inset-bottom)); background: var(--sheet); }
+  .su-btns button { flex: 1; padding: 14px 18px; }
   /* iPhone haptics (js/sound.js): an invisible label over each tappable control, pointing at one hidden native switch.
      The finger lands on the label, the switch ticks, the control gets the tap. Only present on iPhones. */
   :where(.hx-host) { position: relative; }
@@ -1550,7 +1594,7 @@ html:has(#home.active) .b-foot button:not(.primary) { border-color: transparent;
   .hs:nth-child(3n + 1) { border-left: none; padding-left: 0; }
   .hs .v { font-size: 24px; }
   .hs .l { font-size: 12.5px; }
-  .hs .wide-only { display: none; }
+  .hs .wide-only, .hero-lib .wide-only { display: none; }
   .hero.done .hero-prof { display: none; }
   .hero.done .hero-btns { flex: none; }
   .hero.done .hero-btns button { flex: 1 1 0; height: 48px; padding: 0 12px; }

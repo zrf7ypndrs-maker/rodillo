@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   dayInfo, workoutColor, dayCardHtml, rideStatsHtml, complianceLine, heroDoneBody, heroNums, heroCoach, coachCardHtml,
-  coachDecision, DECISION_LABEL, planDone, fmtHours, BIKE_ICO, overviewHtml, calGridHtml, calDayHtml,
+  coachDecision, DECISION_LABEL, planDone, fmtHours, BIKE_ICO, overviewHtml, calGridHtml, calDayHtml, planEmpty, heroOffBody,
 } from '../js/today.js';
 import { woMeta } from '../js/profile.js';
 import { flatten, totalDuration, estimateTSS, mainSet, isTrack } from '../js/engine/workout.js';
@@ -282,5 +282,32 @@ ok("day detail: plan with coach note and Start, done result first, missed, rest 
 assert.deepEqual([0, 29, 31, 3600, 5399, 36000].map(fmtHours), ['0:00', '0:00', '0:01', '1:00', '1:30', '10:00']);
 assert.match(BIKE_ICO, /^<svg class="bike-ico"[^]*<g class="crank">[^]*<\/svg>$/);
 ok('hours and the bike icon');
+
+// a signed-in rider with an empty plan (launch session 5): "No plan yet", Free ride and the Workouts library
+assert.equal(planEmpty(null, '2026-11-18'), true);
+assert.equal(planEmpty({ days: {} }, '2026-11-18'), true);
+assert.equal(planEmpty({ days: { '2026-11-17': 'z2-60' } }, '2026-11-18'), true, 'only past days: ran out');
+assert.equal(planEmpty({ days: { '2026-11-18': 'rest' } }, '2026-11-18'), false);
+assert.equal(planEmpty({ days: { '2026-11-30': 'z2-60' } }, '2026-11-18'), false);
+assert.equal(planEmpty({ days: { '2026-11-30': '' } }, '2026-11-18'), true);
+{
+  const empty = { ...v, plan: { name: 'My plan', ftp: 150, days: {} } };
+  const day = dayInfo('2026-11-18', { ...empty, rows: [] });
+  const html = heroOffBody(day, 'Wed, Nov 18', empty, true, '<button id="btn-free">Start free ride</button>');
+  assert.match(html, /No plan yet/);
+  assert.match(html, /id="btn-free"/);
+  assert.match(html, /id="hero-library"[^>]*>.*Workouts<span class="wide-only"> library/, 'Workouts library (Workouts on the phone)');
+  assert.match(html, /id="hero-starter"/, 'the place session 6 fills');
+  assert.doesNotMatch(html, /Nothing planned|D-pad/);
+  const out = heroOffBody(day, 'Wed, Nov 18', empty, false, '<button id="btn-free"></button>');
+  assert.match(out, /Nothing planned/, 'signed out: the old hero');
+  assert.doesNotMatch(out, /No plan yet|hero-library/);
+  const later = { ...v, plan: { days: { '2026-11-25': 'z2-60' } } };
+  assert.match(heroOffBody(dayInfo('2026-11-18', later), 'Wed', later, true, ''), /Nothing planned/, 'a plan with days ahead');
+  assert.match(heroOffBody(dayInfo('2026-11-19', v), 'Thu', v, true, ''), /Rest day/);
+  const doneEmpty = heroOffBody(dayInfo('2026-11-18', { ...empty, rows: v.rows }), 'Wed', empty, true, '');
+  assert.match(doneEmpty, /No plan yet[^]*Free &lt;ride&gt;/, 'a free ride today shows under it');
+}
+ok('No plan yet: an empty plan signed in, Nothing planned otherwise');
 
 console.log(`today: ${n} tests passed`);

@@ -26,16 +26,18 @@ const STATES = {
   modalRideSlope: { screen: 'ride', session: true, erg: false, modal: true, panel: true },
   builder: { screen: 'home', builder: true },
   builderModal: { screen: 'home', builder: true, modal: true }, // e.g. "Delete this workout?" over the builder
+  setup: { screen: 'home', setup: true }, // first-run setup (js/setup.js)
+  setupModal: { screen: 'home', setup: true, modal: true }, // a message over it (e.g. no Bluetooth)
   ridepage: { screen: 'ridepage' },
   busy: { screen: 'home', launching: true },
   busyRide: { screen: 'ride', session: true, erg: false, launching: true },
 };
 
-test('screenOf: precedence launching > modal > builder > ride page > ride > home', () => {
+test('screenOf: precedence launching > modal > setup > builder > ride page > ride > home', () => {
   const want = {
     home: 'home', homePanel: 'home', rideNoSession: 'home', rideErg: 'ride-erg', rideSlope: 'ride-slope', rideErgPanel: 'ride-erg-panel',
     rideSlopePanel: 'ride-slope-panel', modalHome: 'modal', modalRideErg: 'modal', modalRideSlope: 'modal', builder: 'builder',
-    builderModal: 'modal', ridepage: 'ridepage', busy: 'busy', busyRide: 'busy',
+    builderModal: 'modal', setup: 'setup', setupModal: 'modal', ridepage: 'ridepage', busy: 'busy', busyRide: 'busy',
   };
   for (const [k, st] of Object.entries(STATES)) assert.equal(screenOf(st), want[k], k);
   assert.deepEqual([...new Set(Object.values(want))].sort(), [...SCREENS].sort());
@@ -47,6 +49,7 @@ test('actionFor: every verb on every screen', () => {
     busy: 'up:- down:- left:- right:- select:- back:- skip:- lap:- ergToggle:- easier:- harder:- front:-',
     modal: 'up:modalFirst down:modalLast left:modalFirst right:modalLast select:modalPress back:modalCancel skip:- lap:- ergToggle:- easier:modalFirst harder:modalLast front:-',
     builder: 'up:- down:- left:- right:- select:- back:closeBuilder skip:- lap:- ergToggle:- easier:- harder:- front:-',
+    setup: 'up:setupPrev down:setupNext left:setupLess right:setupMore select:setupPress back:setupBack skip:- lap:- ergToggle:- easier:setupPrev harder:setupNext front:-',
     ridepage: 'up:pageUp down:pageDown left:pagePrev right:pageNext select:pageSelect back:pageBack skip:- lap:- ergToggle:- easier:pagePrev harder:pageNext front:-',
     'ride-erg': 'up:effortUp down:effortDown left:- right:- select:pause back:holdEnd skip:holdSkip lap:lap ergToggle:ergToggle easier:effortDown harder:effortUp front:front',
     'ride-slope': 'up:gradeUp down:gradeDown left:- right:- select:pause back:holdEnd skip:holdSkip lap:lap ergToggle:ergToggle easier:shiftEasier harder:shiftHarder front:front',
@@ -88,6 +91,8 @@ test('Ride buttons: every button on every screen', () => {
     modalRideSlope: `up:modalFirst* down:modalLast* left:modalFirst right:modalLast a:modalPress b:modalCancel y:- z:- ${L('shift')} ${R('shift')} ${NOP}`,
     builder: `up:- down:- left:- right:- a:- b:closeBuilder y:- z:- ${L('-')} ${R('-')} ${NOP}`,
     builderModal: `up:modalFirst down:modalLast left:modalFirst right:modalLast a:modalPress b:modalCancel y:- z:- ${L('modalFirst')} ${R('modalLast')} ${NOP}`,
+    setup: `up:setupPrev down:setupNext left:setupLess right:setupMore a:setupPress b:setupBack y:- z:- ${L('setupPrev')} ${R('setupNext')} ${NOP}`,
+    setupModal: `up:modalFirst down:modalLast left:modalFirst right:modalLast a:modalPress b:modalCancel y:- z:- ${L('modalFirst')} ${R('modalLast')} ${NOP}`,
     ridepage: `up:pageUp down:pageDown left:pagePrev right:pageNext a:pageSelect b:pageBack y:- z:- ${L('pagePrev')} ${R('pageNext')} ${NOP}`,
     busy: `up:- down:- left:- right:- a:- b:- y:- z:- ${L('-')} ${R('-')} ${NOP}`,
     busyRide: `up:- down:- left:- right:- a:- b:- y:- z:- ${L('shift')} ${R('shift')} ${NOP}`, // slope shifting rides on
@@ -159,6 +164,8 @@ test('keys: every key on every screen', () => {
     builder: `ArrowLeft:- ArrowRight:- ArrowUp:- ArrowDown:- Space:- Enter:- Escape:closeBuilder s:- l:- e:- [:- ]:- f:- ${tail}`,
     // over the builder only Esc gets through (Space / Enter press the focused modal button natively)
     builderModal: `ArrowLeft:- ArrowRight:- ArrowUp:- ArrowDown:- Space:- Enter:- Escape:modalCancel s:- l:- e:- [:- ]:- f:- ${tail}`,
+    setup: `ArrowLeft:setupLess ArrowRight:setupMore ArrowUp:setupPrev ArrowDown:setupNext Space:setupPress Enter:setupPress Escape:setupBack s:- l:- e:- [:setupPrev ]:setupNext f:- ${tail}`,
+    setupModal: `ArrowLeft:modalFirst ArrowRight:modalLast ArrowUp:modalFirst ArrowDown:modalLast Space:modalPress Enter:modalPress Escape:modalCancel s:- l:- e:- [:modalFirst ]:modalLast f:- ${tail}`,
     ridepage: `ArrowLeft:pagePrev ArrowRight:pageNext ArrowUp:pageUp ArrowDown:pageDown Space:pageSelect Enter:pageSelect Escape:pageBack s:- l:- e:- [:pagePrev ]:pageNext f:- ${tail}`,
     busy: `ArrowLeft:- ArrowRight:- ArrowUp:- ArrowDown:- Space:- Enter:- Escape:- s:- l:- e:- [:- ]:- f:- ${tail}`,
     busyRide: `ArrowLeft:- ArrowRight:- ArrowUp:- ArrowDown:- Space:- Enter:- Escape:- s:- l:- e:- [:- ]:- f:- ${tail}`,

@@ -96,6 +96,8 @@ const lsGet = (page, k) => page.evaluate((key) => JSON.parse(localStorage.getIte
 const ACCOUNT = JSON.stringify({ ...USER, role: 'rider' });
 const DOC_FILES = { plan: 'coach/plan.json', workouts: 'coach/workouts.json', mine: 'workouts/mine.json', notes: 'coach/PROGRAM.md' };
 async function mockApi(ctx, files, server = {}) {
+  // an existing rider's plan unless the test gives one (a new rider's first-run setup is newRiderRun's)
+  if (!Object.getOwnPropertyDescriptor(files, 'coach/plan.json')) files['coach/plan.json'] = { name: 'Smoke rider plan', days: {} };
   Object.assign(server, { signedIn: true, fail: [], calls: [], signInError: '', ...server });
   const ver = {};
   const byId = (a, b) => (a.id < b.id ? -1 : 1);
@@ -2088,14 +2090,20 @@ async function twoDevicesRun() {
     await page.click('#settings [data-close]');
   };
 
-  // the Mac first: an account with no plan gets the starter plan (version 0 creates it); then the phone reads it
+  // the Mac first: an account with no plan gets the starter plan (version 0 creates it), marked new, so first-run
+  // setup opens; finished there (keyboard only: the same table the Zwift Ride uses), the phone never shows it
   const mac = await open('Mac', { width: 1280, height: 800 }, false, new Date('2026-11-19T18:00:00'));
   await until(() => api.doc('plan'), 'the Mac did not create the starter plan');
-  if (api.doc('plan').name !== 'My plan' || api.doc('plan').ftp !== DEFAULT_SETTINGS.ftp) fail(`starter plan ${JSON.stringify(api.doc('plan'))}`);
+  if (api.doc('plan').name !== 'My plan' || api.doc('plan').ftp !== DEFAULT_SETTINGS.ftp || api.doc('plan').setup !== 'new') fail(`starter plan ${JSON.stringify(api.doc('plan'))}`);
+  await firstRunKeys(mac.page, fail);
+  await until(() => api.doc('plan').settings?.setup === 'done', 'first-run did not reach the plan');
+  const posts = api.state.calls.filter((c) => c === 'POST /api/plan').length;
   const phone = await open('phone', { width: 390, height: 844 }, true);
   await until(() => lsGet(phone.page, 'coachPlan'), 'the phone did not load the plan');
-  if (api.state.calls.filter((c) => c === 'POST /api/plan').length !== 1) fail(`plan writes on start: ${api.state.calls.filter((c) => c.startsWith('POST')).join(', ')}`);
-  ok('two devices: the first device creates the starter plan (version 0), the second reads it and writes nothing');
+  await phone.page.waitForTimeout(300);
+  if (await phone.page.isVisible('#setup')) fail('the phone showed first-run after the Mac finished it');
+  if (api.state.calls.filter((c) => c === 'POST /api/plan').length !== posts) fail(`plan writes from the phone on start: ${api.state.calls.filter((c) => c.startsWith('POST')).join(', ')}`);
+  ok('two devices: the first device creates the starter plan (version 0) and runs first-run with the keyboard; the second reads it, writes nothing and skips first-run');
 
   // a setting on the Mac reaches the phone on reload, and one on the phone reaches the Mac
   await change(mac.page, 'ride', '#set-countdown', 'soft');
@@ -2220,15 +2228,203 @@ async function twoDevicesRun() {
   await phone.ctx.close();
 }
 
+// ------------------------------------------------------------------ new riders (launch session 5)
+/** Waits for first-run setup's step `n` (1 to 6) and returns its question. */
+async function setupStep(page, n, fail) {
+  await page.waitForFunction((k) => !document.querySelector('#setup').classList.contains('hidden') && document.querySelector('#setup .su-step')?.textContent === `Step ${k} of 6`, n, { timeout: 5000 })
+    .catch(async () => fail(`first-run step ${n}: ${await page.evaluate(() => document.querySelector('#setup')?.className + ' ' + (document.querySelector('#setup .su-step')?.textContent || 'no step'))}`));
+  return page.textContent('#su-q');
+}
+/** The ringed control on first-run (the controller / keyboard focus). */
+const ringed = (page) => page.evaluate(() => { const f = document.querySelector('#setup .focus'); return f ? (f.id || f.dataset.pick || f.dataset.step || f.textContent.trim()) : null; });
+
+/**
+ * First-run on the desktop with the keyboard only: the name typed, FTP kept (Enter), weight up with the arrow keys,
+ * a bike and a gearing picked with up / down and Enter, Esc back a step and forward again, the trainer skipped.
+ */
+async function firstRunKeys(page, fail) {
+  if (!(await setupStep(page, 1, fail)).includes('call you')) fail('first-run step 1 question');
+  if (!(await page.evaluate(() => document.activeElement?.id === 'su-name'))) fail('first-run: the name field is not ready to type');
+  await page.keyboard.type('Kim');
+  await page.keyboard.press('Enter');
+  if (!(await setupStep(page, 2, fail)).includes('FTP')) fail('first-run step 2 question');
+  await page.keyboard.press('Escape'); // back a step: the name is kept
+  await setupStep(page, 1, fail);
+  if (await page.inputValue('#su-name') !== 'Kim') fail('first-run: Back lost the name');
+  await page.locator('#su-next').focus(); // off the field: keys drive the ring now
+  await page.keyboard.press('Enter');
+  await setupStep(page, 2, fail);
+  if (await page.inputValue('#su-ftp') !== String(DEFAULT_SETTINGS.ftp)) fail(`first-run: FTP starts at ${await page.inputValue('#su-ftp')}`);
+  await page.keyboard.press('Enter'); // the ring starts on Continue: keep the FTP
+  await setupStep(page, 3, fail);
+  await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowLeft');
+  const kg = DEFAULT_SETTINGS.riderKg + 0.5;
+  if (await page.inputValue('#su-kg') !== String(kg)) fail(`first-run: weight after right, right, left is ${await page.inputValue('#su-kg')}`);
+  await page.keyboard.press('Enter');
+  if (!(await setupStep(page, 4, fail)).includes('ride')) fail('first-run step 4 question');
+  // nothing picked yet: Continue is off and the ring starts on the first bike; down moves through the list
+  if (await ringed(page) !== 'road-carbon') fail(`first-run: the ring starts on ${await ringed(page)}`);
+  for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowDown');
+  const bike = await ringed(page);
+  if (!bike || !/-/.test(bike)) fail(`first-run: the ring is on ${bike}, not a bike`);
+  await page.keyboard.press('Enter');
+  await setupStep(page, 5, fail);
+  for (let i = 0; i < 30 && (await ringed(page)) !== 'zwift-24'; i++) await page.keyboard.press('ArrowUp');
+  if (await ringed(page) !== 'zwift-24') fail('first-run: Zwift virtual is not first on the gearing step');
+  await page.keyboard.press('ArrowDown');
+  const gearing = await ringed(page);
+  await page.keyboard.press('Enter');
+  if (!(await setupStep(page, 6, fail)).includes('trainer')) fail('first-run step 6 question');
+  if (await page.textContent('#su-next') !== 'Skip for now') fail(`first-run: the last button says ${await page.textContent('#su-next')}`);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#setup.hidden', { state: 'attached', timeout: 3000 });
+  const st = await page.evaluate(() => JSON.parse(localStorage.getItem('rodillo.settings')));
+  const garage = st.garage || [];
+  if (st.setup !== 'done' || st.riderName !== 'Kim' || st.ftp !== DEFAULT_SETTINGS.ftp || st.riderKg !== kg || garage.length !== 1 || st.bike !== garage[0].id || st.drivetrain !== gearing) {
+    fail(`first-run wrote ${JSON.stringify({ setup: st.setup, name: st.riderName, ftp: st.ftp, kg: st.riderKg, bike: st.bike, garage, drivetrain: st.drivetrain, bikeWanted: bike, gearing })}`);
+  }
+  // it ends on Today: a new rider's plan is empty
+  await page.waitForFunction(() => document.querySelector('#home').dataset.tab === 'today' && /No plan yet/.test(document.querySelector('#today .hero-name')?.textContent || ''), null, { timeout: 3000 })
+    .catch(async () => fail(`after first-run: tab ${await page.evaluate(() => document.querySelector('#home').dataset.tab)}, hero ${await page.textContent('#today .hero-name').catch(() => 'none')}`));
+  ok('desktop: first-run with the keyboard only (type, Enter, Esc back, arrows on the numbers, up / down through the lists), then Today');
+}
+
+/**
+ * A new rider on the phone (390 x 844, touch): first-run by taps, "I don't know it, start with a ramp test", the
+ * weight with − / +, a mountain bike and its gearing, the trainer skipped; Today shows the ramp test. Then an empty
+ * plan's Today ("No plan yet", Free ride, the Workouts library), and none of Agustín's defaults anywhere.
+ */
+async function newRiderRun() {
+  const api = fakeApi();
+  const fail = (what) => { throw new Error(`new rider: ${what}`); };
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
+  await api.route(ctx);
+  await ctx.clock.install({ time: new Date('2026-11-24T08:00:00') });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`new rider: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`new rider console: ${m.text()}`); });
+  await page.goto(base, { waitUntil: 'load' });
+  await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT);
+  await page.reload({ waitUntil: 'load' });
+  const tapOn = (sel) => page.tap(sel);
+  await setupStep(page, 1, fail);
+  const box = await page.$eval('#setup', (el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+  if (box[0] !== 390 || box[1] !== 844) fail(`first-run does not cover the phone screen: ${box}`);
+  await page.fill('#su-name', 'Ana');
+  await tapOn('#su-next');
+  await setupStep(page, 2, fail);
+  await tapOn('#su-ramp');
+  await setupStep(page, 3, fail);
+  await tapOn('#setup .su-less'); await tapOn('#setup .su-less');
+  if (await page.inputValue('#su-kg') !== String(DEFAULT_SETTINGS.riderKg - 1)) fail(`phone weight after two taps on −: ${await page.inputValue('#su-kg')}`);
+  await tapOn('#su-back');
+  await setupStep(page, 2, fail);
+  if (!(await page.$eval('#su-ramp', (b) => b.classList.contains('on')))) fail('Back lost "start with a ramp test"');
+  if (await page.textContent('#su-next') !== 'Continue with a ramp test') fail(`phone FTP step button: ${await page.textContent('#su-next')}`);
+  await tapOn('#su-next');
+  await setupStep(page, 3, fail);
+  await tapOn('#su-next');
+  await setupStep(page, 4, fail);
+  if (!(await page.$eval('#su-next', (b) => b.disabled))) fail('Continue works before a bike is picked');
+  await page.locator('#setup [data-pick="trail-aluminum"]').scrollIntoViewIfNeeded();
+  await tapOn('#setup [data-pick="trail-aluminum"]');
+  await setupStep(page, 5, fail);
+  const groups = await page.$$eval('#setup .su-gh', (hs) => hs.map((h) => h.textContent));
+  if (groups.join() !== 'Not sure,Mountain bike') fail(`gearing groups for a trail bike: ${groups}`);
+  await tapOn('#setup [data-pick="mtb-1x12-shimano-32"]');
+  await setupStep(page, 6, fail);
+  const btns = await page.$$eval('#setup .su-btns button', (bs) => bs.map((b) => { const r = b.getBoundingClientRect(); return [b.id, Math.round(r.bottom), Math.round(r.height)]; }));
+  if (btns.some(([, bottom, h]) => bottom > 844 || h < 44)) fail(`phone buttons off screen or small: ${JSON.stringify(btns)}`);
+  await tapOn('#su-next'); // Skip for now
+  await page.waitForSelector('#setup.hidden', { state: 'attached', timeout: 3000 });
+  await page.waitForFunction(() => /Ramp/.test(document.querySelector('#today .hero-name')?.textContent || ''), null, { timeout: 5000 })
+    .catch(async () => fail(`Today after "start with a ramp test": ${await page.textContent('#today .hero-name').catch(() => 'none')}`));
+  if (api.doc('plan').days['2026-11-24'] !== 'ramp-test') fail(`plan today: ${JSON.stringify(api.doc('plan').days)}`);
+  const st = await page.evaluate(() => JSON.parse(localStorage.getItem('rodillo.settings')));
+  if (st.riderName !== 'Ana' || st.ftp !== DEFAULT_SETTINGS.ftp || st.riderKg !== DEFAULT_SETTINGS.riderKg - 1 || st.drivetrain !== 'mtb-1x12-shimano-32' || st.shiftStyle !== 'right' || st.garage?.[0]?.name !== 'Aluminum trail (140 / 130 mm)' || st.wheelCirc !== 2.32) fail(`phone first-run wrote ${JSON.stringify(st)}`);
+  await page.waitForFunction(() => document.querySelector('#home').dataset.tab === 'today', null, { timeout: 3000 });
+  ok('phone: first-run by taps (ramp test, − / +, Back, a mountain bike and its gearing, trainer skipped) ends on Today with the ramp test');
+
+  // first-run shows once: a reload doesn't bring it back
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => document.querySelectorAll('#workout-list .wo').length > 0, null, { timeout: 5000 });
+  await until(async () => (await lsGet(page, 'coachPlan'))?.days?.['2026-11-24'] === 'ramp-test', 'the plan did not load after a reload', fail);
+  await page.waitForTimeout(300);
+  if (await page.isVisible('#setup')) fail('first-run came back after a reload');
+
+  // the next day the plan is empty: No plan yet, Free ride and the Workouts library; no defaults of Agustín's
+  await page.clock.setFixedTime(new Date('2026-11-25T08:00:00'));
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForFunction(() => /No plan yet/.test(document.querySelector('#today .hero-name')?.textContent || ''), null, { timeout: 5000 })
+    .catch(async () => fail(`empty plan's Today: ${await page.textContent('#today .hero-name').catch(() => 'none')}`));
+  const hero = await page.$$eval('#today .hero-btns button', (bs) => bs.map((b) => b.id));
+  if (hero.join() !== 'btn-free,hero-library') fail(`No plan yet buttons: ${hero}`);
+  if (!(await page.$('#hero-starter'))) fail('no place for the starter blocks (session 6)');
+  await tapOn('#hero-library');
+  await page.waitForFunction(() => document.querySelector('#home').dataset.tab === 'workouts', null, { timeout: 3000 }).catch(() => fail('Workouts library did not open the library'));
+  await tapOn('#tabs button[data-tab="today"]');
+  const text = await page.evaluate(() => document.body.innerText);
+  for (const word of ['Agustín', 'Canyon', 'WHOOP', 'GitHub', 'rodillo-data']) if (text.includes(word)) fail(`"${word}" shows to a new rider`);
+  await page.click('#btn-garage');
+  await page.waitForSelector('#garage:not(.hidden)', { timeout: 3000 });
+  const mine = await page.$$eval('#garage .gar-tile:not(.gone) .gar-name', (ns) => ns.map((x) => x.textContent));
+  if (mine.join() !== 'Aluminum trail (140 / 130 mm)') fail(`the new rider's garage: ${mine}`);
+  ok(`phone: an empty plan says No plan yet with Free ride and the Workouts library; the garage holds only the rider's bike; none of Agustín's defaults show`);
+  await ctx.close();
+}
+const until = async (fn, what, fail, ms = 8000) => { for (const t0 = Date.now(); !(await fn());) { if (Date.now() - t0 > ms) fail(what); await new Promise((r) => setTimeout(r, 50)); } };
+
+/**
+ * The sign-in page the Worker serves at the root without a session (server/src/pages.js), on desktop and the phone:
+ * only the logo, invite-only, Continue with Google and the invite line; Google's refusal shown; Continue starts it.
+ */
+async function signInPageRun(viewport, label) {
+  const { signInPage, PAGE_HEADERS } = await import('../server/src/pages.js');
+  const pub = path.join(root, 'server', 'public');
+  const phone = label === 'phone';
+  const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
+  const fail = (what) => { throw new Error(`sign-in page (${label}): ${what}`); };
+  let started = null;
+  await ctx.route(() => true, (r) => {
+    const u = new URL(r.request().url());
+    if (u.pathname === '/') return r.fulfill({ status: 200, headers: PAGE_HEADERS, body: signInPage() });
+    if (u.pathname === '/api/auth/sign-in/social') { started = JSON.parse(r.request().postData()); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: 'https://example.com/google' }) }); }
+    if (u.host === 'example.com') return r.fulfill({ status: 200, contentType: 'text/html', body: '<title>Google</title>' });
+    const file = path.join(pub, u.pathname);
+    if (!file.startsWith(pub) || !fs.existsSync(file)) return r.fulfill({ status: 404, body: '' });
+    return r.fulfill({ status: 200, contentType: TYPES[path.extname(file)] || 'application/octet-stream', body: fs.readFileSync(file) });
+  });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`sign-in page ${label}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(`sign-in page ${label} console: ${m.text()}`); });
+  await page.goto('https://rodillo.test/?signin=failed&error=invite_missing', { waitUntil: 'load' });
+  await page.waitForFunction(() => !document.querySelector('#signin-error').hidden, null, { timeout: 3000 }).catch(() => fail('no message after a refused sign-in'));
+  if (!/isn't in Rodillo yet/.test(await page.textContent('#signin-error'))) fail(`refused: ${await page.textContent('#signin-error')}`);
+  if (new URL(page.url()).search) fail('the address keeps ?signin=failed');
+  const seen = await page.evaluate(() => ({ title: document.querySelector('#title').textContent, text: document.body.innerText, font: getComputedStyle(document.body).fontFamily, btn: document.querySelector('#signin').getBoundingClientRect().height, wide: document.documentElement.scrollWidth }));
+  if (seen.title !== 'Rodillo is invite-only' || !/Continue with Google/.test(seen.text) || !/invite link/.test(seen.text) || /Demo|Today|Workouts/.test(seen.text)) fail(`page: ${JSON.stringify(seen)}`);
+  if (!/Archivo/.test(seen.font) || seen.btn < 44 || seen.wide > viewport.width) fail(`look: ${JSON.stringify(seen)}`);
+  await page.click('#signin');
+  await page.waitForURL('https://example.com/google', { timeout: 3000 }).catch(() => fail('Continue with Google did not go to Google'));
+  if (started?.callbackURL !== '/?signin=done' || started?.errorCallbackURL !== '/?signin=failed') fail(`sign-in start: ${JSON.stringify(started)}`);
+  ok(`${label}: signed out, the root is only the sign-in page (invite-only, Continue with Google, the invite line); a refusal is explained`);
+  await ctx.close();
+}
+
 const only = process.env.SMOKE_ONLY; // e.g. SMOKE_ONLY=twoDevices: one run while working on it (CI runs them all)
 try {
   if (only === 'twoDevices') await twoDevicesRun();
+  else if (only === 'newRider') { await newRiderRun(); await signInPageRun({ width: 1280, height: 800 }, 'desktop'); await signInPageRun({ width: 390, height: 844 }, 'phone'); }
   else {
     await run({ width: 1280, height: 800 }, 'desktop');
     await run({ width: 390, height: 844 }, 'phone');
     await iphoneTapsRun();
     await mineRun();
     await twoDevicesRun();
+    await newRiderRun();
+    await signInPageRun({ width: 1280, height: 800 }, 'desktop');
+    await signInPageRun({ width: 390, height: 844 }, 'phone');
     await todayRun({ width: 1280, height: 800 }, 'desktop');
     await todayRun({ width: 390, height: 844 }, 'phone');
     await controlsRun({ width: 1280, height: 800 }, 'desktop');

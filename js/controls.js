@@ -9,6 +9,7 @@
 // buttons send verbs too (action('down') ...); Ride buttons and keys become verbs here first.
 import { shiftStyleFor } from './engine/garage.js';
 import { builderOpen, closeBuilder } from './builder.js';
+import { setupOpen, setupAction } from './setup.js';
 import { logMsg } from './ble/base.js';
 import { $, $$, toast } from './ui.js';
 import { tap, actionSound } from './sound.js';
@@ -22,6 +23,7 @@ import { tap, actionSound } from './sound.js';
  * @property {boolean} [session]
  * @property {boolean} [erg]
  * @property {boolean} [panel]
+ * @property {boolean} [setup]
  */
 
 /** What decides the controls, read from the app at the press: { launching, modal, builder, screen ('home' | 'ride' |
@@ -31,12 +33,13 @@ import { tap, actionSound } from './sound.js';
 export function screenOf(st) {
   if (st.launching) return 'busy'; // the Start / Free ride launch animation is playing
   if (st.modal) return 'modal';
+  if (st.setup) return 'setup'; // first-run setup (js/setup.js) covers the home screen
   if (st.builder) return 'builder'; // keyboard / touch only: B or Esc closes it
   if (st.screen === 'ridepage') return 'ridepage';
   if (st.screen === 'ride' && st.session) return `ride-${st.erg ? 'erg' : 'slope'}${st.panel ? '-panel' : ''}`;
   return 'home'; // home tabs (a panel open on top too), and the ride screen before its session exists
 }
-export const SCREENS = ['busy', 'modal', 'builder', 'ridepage', 'ride-erg', 'ride-slope', 'ride-erg-panel', 'ride-slope-panel', 'home'];
+export const SCREENS = ['busy', 'modal', 'setup', 'builder', 'ridepage', 'ride-erg', 'ride-slope', 'ride-erg-panel', 'ride-slope-panel', 'home'];
 export const VERBS = ['up', 'down', 'left', 'right', 'select', 'back', 'skip', 'lap', 'ergToggle', 'easier', 'harder', 'front'];
 
 // The ride screen. ERG: easier / harder and up / down change the effort 1%. Slope (or free ride, or ERG turned
@@ -47,6 +50,7 @@ const RIDE = {
 const TABLE = {
   busy: {},
   modal: { left: 'modalFirst', up: 'modalFirst', easier: 'modalFirst', right: 'modalLast', down: 'modalLast', harder: 'modalLast', select: 'modalPress', back: 'modalCancel' },
+  setup: { up: 'setupPrev', easier: 'setupPrev', down: 'setupNext', harder: 'setupNext', left: 'setupLess', right: 'setupMore', select: 'setupPress', back: 'setupBack' },
   builder: { back: 'closeBuilder' },
   ridepage: { back: 'pageBack', select: 'pageSelect', left: 'pagePrev', easier: 'pagePrev', right: 'pageNext', harder: 'pageNext', up: 'pageUp', down: 'pageDown' },
   'ride-erg': { ...RIDE, easier: 'effortDown', harder: 'effortUp', down: 'effortDown', up: 'effortUp' },
@@ -187,7 +191,7 @@ export function initControls(deps) {
 // What each Ride button, key and on-screen verb does on each screen is the pure part above (tested in
 // test/controls.mjs): screenOf() + actionFor() name the action, and this table runs it.
 const controlState = () => ({
-  launching: app.launching, modal: modalOpen(), builder: builderOpen(), screen: app.screen, session: !!app.session,
+  launching: app.launching, modal: modalOpen(), setup: setupOpen(), builder: builderOpen(), screen: app.screen, session: !!app.session,
   erg: app.session?.mode === 'erg', panel: devPopOpen() || $$('.panel').some((p) => !p.classList.contains('hidden')),
 });
 const fmtGradeSet = (s) => `${(s.gradeOffset * 100).toFixed(0)}%`;
@@ -223,6 +227,9 @@ const DO = {
   modalFirst: (src, a) => modalAction('first', a), modalLast: (src, a) => modalAction('last', a),
   modalPress: (src, a) => modalAction('press', a), modalCancel: (src, a) => modalAction('cancel', a),
   closeBuilder: () => closeBuilder(),
+  // first-run setup (js/setup.js): the ring through its buttons, the number on the FTP and weight steps
+  setupPrev: () => setupAction('prev'), setupNext: () => setupAction('next'), setupLess: () => setupAction('less'),
+  setupMore: () => setupAction('more'), setupPress: () => setupAction('press'), setupBack: () => setupAction('back'),
 };
 /** Run a verb (up, down, left, right, select, back, skip, lap, ergToggle, easier, harder, front) on the screen showing.
  *  src = 'ctl' (Ride button), 'key' or 'tap' (on screen): skip / end show the hold ring for 'ctl' / 'key'. */

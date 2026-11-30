@@ -73,6 +73,7 @@
  * @property {string} [titleMusic] 'normal' | 'soft' | 'off' (js/music.js).
  * @property {string} [countdownSound] 'on' | 'soft' | 'off' (js/countdown.js).
  * @property {string} [taps] 'all' | 'sound' | 'haptic' | 'off': tap sounds and haptics on the home screens (js/sound.js).
+ * @property {string} [setup] 'done' once the rider finished first-run setup (js/setup.js), '' before.
  */
 
 // ------------------------------------------------------------------ workouts (js/engine/workout.js)
@@ -188,6 +189,7 @@
  * @property {Record<string, string>} [settingsSetAt] Setting -> when it was set (settings-sync.js).
  * @property {number} [maxMinutes] Longest workout the builder allows, minutes.
  * @property {string} [ftpDeclinedAt] When the rider kept the old FTP after a ramp test.
+ * @property {string} [setup] 'new' on a plan made for a new rider: first-run setup shows until settings.setup is 'done'.
  */
 
 // ------------------------------------------------------------------ rides
@@ -447,6 +449,16 @@
  * @property {() => void} renderRide
  * @property {() => boolean} tooShort
  * @property {(save?: boolean) => any} endSession
+ */
+
+/**
+ * @typedef {object} SetupDeps initSetup() in js/setup.js.
+ * @property {AppState} app
+ * @property {(source?: string) => void} saveSettings
+ * @property {(kind: string) => void} connect Connects a Bluetooth device ('trainer').
+ * @property {(workoutId: string) => void} planToday Puts a workout on today in the rider's plan (when today is free).
+ * @property {(tab: string) => void} setTab
+ * @property {() => void} applyFocus
  */
 
 /**
