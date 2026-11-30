@@ -2,7 +2,7 @@
 import globals from 'globals';
 
 export default [
-  { ignores: ['node_modules/**', 'coverage/**', 'server/node_modules/**', 'server/.tmp/**', 'server/.wrangler/**'] },
+  { ignores: ['node_modules/**', 'coverage/**', 'server/node_modules/**', 'server/.tmp/**', 'server/.wrangler/**', 'server/.site/**'] },
   {
     files: ['**/*.js', '**/*.mjs'],
     languageOptions: { ecmaVersion: 2024, sourceType: 'module', globals: { ...globals.browser, ...globals.node } },
