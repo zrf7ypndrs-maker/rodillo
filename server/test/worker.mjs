@@ -1,9 +1,10 @@
 // The Worker end to end, on the real bundle in workerd (test/harness.mjs): local D1 and R2, fake Google. The invite
 // gate (session 1), admin (session 2), the data API (session 3), bike photos and the app's API client (session 4).
+import fs from 'node:fs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { betterAuth } from 'better-auth';
-import { BASE, Jar, STAMP, TEST_ENV, startWorker } from './harness.mjs';
+import { BASE, Jar, STAMP, TEST_ENV, WORKERS_DEV, startWorker } from './harness.mjs';
 import { MAX_FAILED, createInvite } from '../src/invites.js';
 import { authOptions } from '../src/auth.js';
 import { dataApi, photoFrom } from '../src/data.js';
@@ -424,10 +425,51 @@ test('signed out, the root and /index.html get only the sign-in page: no app scr
   assert.equal((await w.request('/whoop.html')).status, 404);
 });
 
-test('wrangler.toml sends exactly the app pages to the Worker first', async () => {
-  const { APP_PAGES } = await import('../src/pages.js');
+test('wrangler.toml sends exactly the app pages, then /join and /privacy, to the Worker first', async () => {
+  const { WORKER_FIRST, APP_PAGES } = await import('../src/pages.js');
   const { runWorkerFirst } = await import('./harness.mjs');
-  assert.deepEqual(runWorkerFirst(), APP_PAGES);
+  assert.deepEqual(runWorkerFirst(), WORKER_FIRST);
+  assert.deepEqual(WORKER_FIRST.slice(0, APP_PAGES.length), APP_PAGES);
+});
+
+// ------------------------------------------------------------------ rodillo.app, the one address (session 7)
+
+test('wrangler.toml: rodillo.app is the custom domain and BETTER_AUTH_URL; workers.dev stays on to redirect', async () => {
+  const toml = fs.readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
+  assert.match(toml, /^routes = \[\{ pattern = "rodillo\.app", custom_domain = true \}\]$/m);
+  assert.match(toml, /^BETTER_AUTH_URL = "https:\/\/rodillo\.app"$/m);
+  assert.match(toml, /^workers_dev = true$/m);
+  assert.equal(BASE, 'https://rodillo.app', 'the tests run on the real address');
+});
+
+test('canonicalUrl: another host goes to the same path and query on rodillo.app; rodillo.app itself stays', async () => {
+  const { canonicalUrl } = await import('../src/pages.js');
+  assert.equal(canonicalUrl(`${WORKERS_DEV}/join?code=AB12-CD34`, BASE), 'https://rodillo.app/join?code=AB12-CD34');
+  assert.equal(canonicalUrl(`${WORKERS_DEV}/`, BASE), 'https://rodillo.app/');
+  assert.equal(canonicalUrl(`${BASE}/admin`, BASE), null);
+  assert.equal(canonicalUrl(`${BASE}/`, undefined), null, 'no BETTER_AUTH_URL yet: nothing to send anyone to');
+});
+
+test('workers.dev: every page and API call that reaches the Worker is sent to rodillo.app, method kept, never cached', async () => {
+  const a = await account('rider');
+  for (const p of ['/', '/index.html', '/join?code=AB12-CD34', '/privacy', '/admin', '/api/me', '/api/health']) {
+    const res = await w.request(`${WORKERS_DEV}${p}`, { jar: a.jar });
+    assert.equal(res.status, 307, p);
+    assert.equal(res.headers.get('location'), `https://rodillo.app${p}`, p);
+    assert.equal(res.headers.get('cache-control'), 'no-store', p);
+    assert.equal(res.headers.get('set-cookie'), null, `${p}: no cookie is set on workers.dev`);
+  }
+  // a write goes there with its method (307), before the session or the body is looked at
+  const post = await w.request(`${WORKERS_DEV}/api/plan`, { method: 'POST', jar: a.jar, headers: { 'content-type': 'application/json', origin: WORKERS_DEV }, body: '{"version":0,"doc":{}}' });
+  assert.deepEqual([post.status, post.headers.get('location')], [307, 'https://rodillo.app/api/plan']);
+  assert.equal((await w.db.prepare('SELECT COUNT(*) AS n FROM docs WHERE user_id = ?1').bind(a.id).first()).n, 0);
+  // on rodillo.app the public pages are the static files, served as before, with no session needed
+  const join = await w.request('/join?code=AB12-CD34');
+  assert.equal(join.status, 200);
+  assert.match(await join.text(), /join\.js/);
+  const priv = await w.request('/privacy');
+  assert.equal(priv.status, 200);
+  assert.match(await priv.text(), /Rodillo/);
 });
 
 test('a revoked or expired session gets the sign-in page again', async () => {

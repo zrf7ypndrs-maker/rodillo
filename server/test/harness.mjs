@@ -7,7 +7,9 @@ import { Miniflare } from 'miniflare';
 import { SITE, buildSite } from '../tools/site.mjs';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-export const BASE = 'https://rodillo-api.zrf7ypndrs.workers.dev';
+export const BASE = 'https://rodillo.app';
+/** The Worker's workers.dev address: since launch session 7 it only sends visitors to BASE. */
+export const WORKERS_DEV = 'https://rodillo-api.zrf7ypndrs.workers.dev';
 const CLIENT_ID = 'test-client.apps.googleusercontent.com';
 /** The Worker's vars and secrets in the tests (also used to run Better Auth in Node, test/worker.mjs). */
 export const TEST_ENV = Object.freeze({
@@ -118,13 +120,13 @@ export async function startWorker({ secrets = true } = {}) {
   const db = await mf.getD1Database('DB');
   await db.batch(migrationStatements().map((s) => db.prepare(s)));
 
-  /** @param {string} p @param {RequestInit & { ip?: string, jar?: Jar }} [init] */
+  /** @param {string} p a path on BASE, or a whole URL (another address) @param {RequestInit & { ip?: string, jar?: Jar }} [init] */
   async function request(p, init = {}) {
     const { ip = '203.0.113.1', jar, ...rest } = init;
     const headers = new Headers(rest.headers);
     headers.set('cf-connecting-ip', ip);
     if (jar && jar.c.size) headers.set('cookie', jar.header());
-    const res = await mf.dispatchFetch(`${BASE}${p}`, { ...rest, headers, redirect: 'manual' });
+    const res = await mf.dispatchFetch(/^https?:/.test(p) ? p : `${BASE}${p}`, { ...rest, headers, redirect: 'manual' });
     if (jar) jar.take(res);
     return res;
   }

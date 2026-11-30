@@ -120,17 +120,19 @@ jobs:
           node -e 'const e = process.env; require("fs").writeFileSync(process.argv[1], JSON.stringify({ GOOGLE_CLIENT_ID: e.GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET: e.GOOGLE_CLIENT_SECRET, BETTER_AUTH_SECRET: e.BETTER_AUTH_SECRET }), { mode: 0o600 })' "$f"
           npx wrangler deploy --secrets-file "$f"
       - name: Check it answers
+        # rodillo.app since launch session 7. The first deploy with the custom domain makes its certificate, which can
+        # take a few minutes: up to 5 minutes here.
         run: |
-          for i in 1 2 3 4 5 6; do
-            if curl -fsS https://rodillo-api.zrf7ypndrs.workers.dev/api/health; then echo; exit 0; fi
+          for i in $(seq 1 30); do
+            if curl -fsS https://rodillo.app/api/health; then echo; exit 0; fi
             sleep 10
           done
-          echo "::error::rodillo-api.zrf7ypndrs.workers.dev/api/health did not answer"; exit 1
+          echo "::error::rodillo.app/api/health did not answer"; exit 1
       - name: Check this build is live and the root is locked
         # Since launch session 5 the root serves the app only with a session: signed out (this check) it must be the
         # sign-in page with none of the app. The build's stamp is checked on the app's JS, which stays static.
         run: |
-          site=https://rodillo-api.zrf7ypndrs.workers.dev
+          site=https://rodillo.app
           for i in 1 2 3 4 5 6; do
             page=$(curl -fsS -H 'cache-control: no-cache' "$site/" || true)
             js=$(curl -fsS -H 'cache-control: no-cache' "$site/js/app.js" || true)
@@ -141,3 +143,11 @@ jobs:
             sleep 10
           done
           echo "::error::Build $STAMP is not live, or the root is not the sign-in page signed out"; exit 1
+      - name: Check workers.dev sends visitors to rodillo.app
+        run: |
+          for i in 1 2 3 4 5 6; do
+            loc=$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "https://rodillo-api.zrf7ypndrs.workers.dev/join?code=x" || true)
+            if [ "$loc" = "307 https://rodillo.app/join?code=x" ]; then echo "workers.dev: $loc"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::workers.dev did not redirect to rodillo.app (got: $loc)"; exit 1

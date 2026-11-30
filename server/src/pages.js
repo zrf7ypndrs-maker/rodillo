@@ -99,6 +99,27 @@ export function notAllowedPage({ signedIn, email = null }) {
  */
 export const APP_PAGES = ['/', '/index.html', '/index'];
 
+/**
+ * Public pages that reach the Worker first only so another address (workers.dev) is sent to rodillo.app (launch
+ * session 7): on rodillo.app itself the Worker hands them straight to the static files, with no session check.
+ */
+export const PUBLIC_PAGES = ['/join', '/join.html', '/privacy', '/privacy.html'];
+
+/** wrangler.toml's run_worker_first: the app's pages, then the public ones (a Worker test checks they match). */
+export const WORKER_FIRST = [...APP_PAGES, ...PUBLIC_PAGES];
+
+/**
+ * Where a request on another address belongs (launch session 7): rodillo.app is the one address, so sign-in cookies
+ * live on one host. The same path and query on the canonical origin, or null when the request is already there. Pure.
+ * @param {string} url the request's URL @param {string | undefined} base BETTER_AUTH_URL, e.g. https://rodillo.app
+ */
+export function canonicalUrl(url, base) {
+  if (!base) return null;
+  const u = new URL(url), b = new URL(base);
+  if (u.host === b.host) return null;
+  return `${b.origin}${u.pathname}${u.search}`;
+}
+
 const GOOGLE = '<svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.6 12.23c0-.68-.06-1.36-.18-2.02H12v3.83h5.39a4.6 4.6 0 0 1-2 3.02v2.5h3.23c1.9-1.74 2.98-4.3 2.98-7.33Z"/><path fill="currentColor" opacity=".8" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.23-2.5c-.9.6-2.04.95-3.39.95-2.6 0-4.8-1.76-5.6-4.12H3.08v2.58A10 10 0 0 0 12 22Z"/><path fill="currentColor" opacity=".6" d="M6.4 13.9a6 6 0 0 1 0-3.8V7.52H3.08a10 10 0 0 0 0 8.96L6.4 13.9Z"/><path fill="currentColor" opacity=".7" d="M12 5.98c1.47 0 2.79.5 3.83 1.5l2.86-2.86A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.92 5.52L6.4 10.1C7.2 7.74 9.4 5.98 12 5.98Z"/></svg>';
 
 /**

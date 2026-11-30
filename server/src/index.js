@@ -13,8 +13,12 @@
 //   GET /admin          the admin page for an admin, a plain "not allowed" page for everyone else (src/pages.js)
 //   GET /, /index.html  the app's HTML for a signed-in rider, the sign-in page for everyone else (APP_PAGES: these
 //                       reach the Worker first, wrangler.toml run_worker_first; one Worker request per visit)
+//   /join, /privacy     public: reach the Worker first only to be sent to rodillo.app from another address (PUBLIC_PAGES)
 //   everything else     static files, served before the Worker runs: the app (copied in at build time by
 //                       tools/site.mjs, stamped) with /join and the admin scripts from public/ on top
+//
+// One address (launch session 7): rodillo.app (BETTER_AUTH_URL). A request that reaches the Worker on any other host
+// (rodillo-api.zrf7ypndrs.workers.dev) gets a 307 to the same path there, so sign-in cookies live on one host.
 //
 // Free plan rules: 10 ms CPU per request, no KV, D1 writes kept to what a request really changes.
 import { env as startupEnv } from 'cloudflare:workers';
@@ -22,7 +26,7 @@ import { PAUSED, getAuth } from './auth.js';
 import { attemptKey, checkInvite } from './invites.js';
 import { adminApi, whoIs } from './admin.js';
 import { DATA_PATH, dataApi } from './data.js';
-import { APP_PAGES, PAGE_HEADERS, adminPage, notAllowedPage, pausedPage, signInPage } from './pages.js';
+import { APP_PAGES, PAGE_HEADERS, adminPage, canonicalUrl, notAllowedPage, pausedPage, signInPage } from './pages.js';
 import { activeSession } from './riders.js';
 
 /** @typedef {import('./auth.js').Env} Env */
@@ -54,6 +58,9 @@ const sessionOf = (env) => async (/** @type {Headers} */ headers) => activeSessi
 export default {
   /** @param {Request} req @param {Env} env */
   async fetch(req, env) {
+    // another address (workers.dev) goes to rodillo.app, method kept; temporary (307), so a rollback isn't cached
+    const canon = canonicalUrl(req.url, env.BETTER_AUTH_URL);
+    if (canon) return new Response(null, { status: 307, headers: { location: canon, 'cache-control': 'no-store' } });
     const url = new URL(req.url);
     const path = url.pathname;
     if (path === '/api/health') return json({ ok: true, missing: missingSecrets(env) });
