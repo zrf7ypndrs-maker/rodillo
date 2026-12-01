@@ -199,6 +199,32 @@ export function renderAccount(msg = '') {
   $('#acct-delete')?.classList.toggle('hidden', admin);
   $('#acct-admin-note')?.classList.toggle('hidden', !admin);
   $('#acct-import')?.classList.toggle('hidden', !admin || r.state !== 'in'); // the server refuses anyone else too
+  if (r.state === 'in') renderConnections();
+}
+
+// ------------------------------------------------------------------ connected AI apps (Settings > Account, launch session 8)
+// The AI apps the rider connected at rodillo.app/mcp, by name, each with Disconnect (its access ends at once).
+async function renderConnections() {
+  const el = $('#ai-list'), gh = syncClient();
+  if (!el || typeof gh?.connections !== 'function') return;
+  /** @type {import('./account.js').Connection[]} */
+  let list;
+  try { list = await gh.connections(); } catch { el.innerHTML = '<div class="muted">Couldn\'t load them. Check your connection.</div>'; return; }
+  const { connectionLine } = await import('./account.js');
+  const now = Date.now();
+  el.innerHTML = list.length ? list.map((c) => {
+    const l = connectionLine(c, now);
+    return `<div class="ai-row"><div class="ai-who"><b>${esc(l.name)}</b><span class="muted">${esc(l.sub)}</span></div><button class="ghost small danger" data-disconnect="${esc(c.id)}">Disconnect</button></div>`;
+  }).join('') : '<div class="muted">None connected yet.</div>';
+  for (const b of $$('#ai-list [data-disconnect]')) {
+    /** @type {HTMLButtonElement} */ (b).onclick = async () => {
+      const c = list.find((x) => x.id === b.dataset.disconnect);
+      if (!c || !(await ask(`${c.name} won't be able to read your rides or change your plan any more. You can connect it again later.`, { title: `Disconnect ${c.name}?`, ok: 'Disconnect', danger: true }))) return;
+      /** @type {HTMLButtonElement} */ (b).disabled = true;
+      try { await gh.disconnectApp(c.id); toast(`${c.name} disconnected`); } catch (err) { if (err.status !== 404) tell("Couldn't disconnect. Check your connection and try again.", 'Disconnect failed'); }
+      renderConnections();
+    };
+  }
 }
 
 // ------------------------------------------------------------------ rodillo-data import (admin only, launch session 7)

@@ -74,6 +74,7 @@
  * @property {string} [countdownSound] 'on' | 'soft' | 'off' (js/countdown.js).
  * @property {string} [taps] 'all' | 'sound' | 'haptic' | 'off': tap sounds and haptics on the home screens (js/sound.js).
  * @property {string} [setup] 'done' once the rider finished first-run setup (js/setup.js), '' before.
+ * @property {string} [timeZone] The rider's IANA time zone, from the browser (launch session 8); the AI coach's "today".
  */
 
 // ------------------------------------------------------------------ workouts (js/engine/workout.js)

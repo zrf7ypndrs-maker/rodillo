@@ -12,3 +12,14 @@ export const dayDate = (key) => new Date(`${key}T12:00`);
 export const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 /** Monday of d's week, at local noon. */
 export const mondayOf = (d) => { const x = new Date(d); x.setHours(12, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+
+/** The browser's IANA time zone ("America/Santiago"), or null when it can't say. */
+export function browserTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch { return null; }
+}
+/**
+ * The time zone to save in settings (launch session 8: the rider's AI coach uses it for "today" and for dates): the
+ * browser's when it's known and differs from the saved one, else null (nothing to save). Pure.
+ * @param {string | null | undefined} saved @param {string | null | undefined} browser
+ */
+export const tzChange = (saved, browser) => (browser && browser !== saved ? browser : null);

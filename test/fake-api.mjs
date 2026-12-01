@@ -17,8 +17,9 @@ const DOC_NAMES = new Set(['plan', 'workouts', 'mine', 'notes']);
  * @param {object} [o.limits]
  * @param {Record<string, Uint8Array>} [o.photos] model -> image bytes
  * @param {'rider' | 'admin'} [o.role]
+ * @param {{ id: string, name: string, connectedAt: number, usedAt: number | null }[]} [o.connections] AI apps connected (launch session 8)
  */
-export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMITS, photos = {}, role = 'rider' } = {}) {
+export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMITS, photos = {}, role = 'rider', connections = [] } = {}) {
   const state = {
     signedIn, user: { ...USER }, limits: { ...limits }, role, deleted: false,
     /** @type {Map<string, { version: number, doc: any }>} */ docs: new Map(Object.entries(docs).map(([k, v]) => [k, { version: 1, doc: v }])),
@@ -26,6 +27,7 @@ export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMIT
     /** ride id -> the import's fingerprint (POST /api/import/rides), null when the app saved it */
     /** @type {Map<string, string | null>} */ prints: new Map(),
     photos: new Map(Object.entries(photos)),
+    connections: connections.map((c) => ({ ...c })),
     /** what the server was asked, newest last: "GET /api/plan", "POST /api/rides/save 3" (rides in the save) */
     calls: /** @type {string[]} */ ([]),
     /** scripted answers, used once each in order: [method, path regex, status, body?] */
@@ -50,9 +52,16 @@ export function fakeApi({ docs = {}, rides = [], signedIn = true, limits = LIMIT
       // as the Worker: the admin is refused, anything but { confirm: 'DELETE' } is a 400, then everything goes
       if (state.role === 'admin') return json(403, { error: 'admin_account' });
       if (JSON.parse(text || '{}').confirm !== 'DELETE') return json(400, { error: 'confirm' });
-      state.docs.clear(); state.rides.clear(); state.photos.clear();
+      state.docs.clear(); state.rides.clear(); state.photos.clear(); state.connections = [];
       Object.assign(state, { signedIn: false, deleted: true });
       return json(200, { ok: true });
+    }
+    // as the Worker (launch session 8): the AI apps connected through /mcp, and Disconnect (an unknown id is 404)
+    if (path === '/api/connections' && method === 'GET') return json(200, { connections: state.connections });
+    if (path === '/api/connections/disconnect' && method === 'POST') {
+      const id = JSON.parse(text || '{}').id, before = state.connections.length;
+      state.connections = state.connections.filter((c) => c.id !== id);
+      return state.connections.length < before ? json(200, { ok: true }) : json(404, { error: 'not_found' });
     }
     if (path === '/api/rides' && method === 'GET') return json(200, index());
     if (path === '/api/rides/save') return save(text);

@@ -16,7 +16,7 @@ import { typedMatches, deleteError, DELETE_WORD } from './account.js';
 import { buildBlock, applyBlock, blockNotes, ftpKnown, BLOCKS, BLOCK_WEEKS } from './starter.js';
 import { reconcile, applyPending } from './settings-sync.js';
 import { ls, rides, docs } from './store.js';
-import { dkey, dayDate } from './dates.js';
+import { dkey, dayDate, browserTimeZone, tzChange } from './dates.js';
 import { rideSegs, pageHtml, chartSvg, tipHtml, selHtml, stepSeg, samplesFromDoc, doneHeadline, lastSameWorkout, vsLastTime } from './ridepage.js';
 import { MINE_PATH, emptyMine, applyMinePending, mineView } from './mine.js';
 import { initBuilder, openBuilder, builderOpen } from './builder.js';
@@ -279,6 +279,9 @@ async function loadCoachData() {
     ls.set('mineDoc', app.mineDoc);
     reconcileSettings();
     const fresh = needsSetup(app.coachPlan, app.settings); // before this device's own setting changes reach the plan
+    // the rider's time zone, for their AI coach's "today" (launch session 8): from this browser, sent when it changes
+    const tz = tzChange(app.settings.timeZone, browserTimeZone());
+    if (tz) { app.settings.timeZone = tz; ls.set('settings', app.settings); reconcileSettings(); }
     await flushSettings(gh);
     ls.set('coachPlan', app.coachPlan);
     ls.set('coachWorkouts', app.coachWorkouts);

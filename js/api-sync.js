@@ -298,6 +298,15 @@ export class ApiSync {
    */
   deleteAccount() { return this.call('/api/account/delete', { confirm: 'DELETE' }); }
 
+  /**
+   * The AI apps connected to this account through Rodillo's MCP server (launch session 8), newest first.
+   * @returns {Promise<import('./account.js').Connection[]>}
+   */
+  async connections() { return (await this.call('/api/connections'))?.connections || []; }
+
+  /** Disconnects one AI app: its access ends at once. @param {string} id a connection id from connections() */
+  disconnectApp(id) { return this.call('/api/connections/disconnect', { id }); }
+
   /** Ends the session on the server (Better Auth). Signed out already is fine. */
   async signOut() {
     const res = await this.fetch(`${this.base}/api/auth/sign-out`, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: '{}' });

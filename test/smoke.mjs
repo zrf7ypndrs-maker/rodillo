@@ -601,7 +601,12 @@ async function todayRun(viewport, label) {
   if (hero.doneLine) fail(`done line "${hero.doneLine}" before any ride`);
   if (hero.bars !== flatten(ss, ftp).length) fail(`hero profile has ${hero.bars} intervals, expected ${flatten(ss, ftp).length}`);
   if (hero.rec !== 'coach · Adjusted Smoke coach: ride it at 97%.') fail(`hero coach line "${hero.rec}"`);
-  if (await vis('#today .hero-coach') === phone) fail(`hero coach line ${phone ? 'shown on the phone (the card has it)' : 'hidden on desktop'}`);
+  // waits for the state: the first signed-in load also sends this browser's time zone (launch session 8), which redraws Today
+  const coachOk = await page.waitForFunction((ph) => {
+    const el = document.querySelector('#today .hero-coach');
+    return (!!el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).display !== 'none') !== ph;
+  }, phone, { timeout: 3000 }).then(() => true, () => false);
+  if (!coachOk) fail(`hero coach line ${phone ? 'shown on the phone (the card has it)' : 'hidden on desktop'}`);
   // big numbers (premium look, phone Nov 12, desktop Nov 13) replace the meta line on both layouts
   if (!(await vis('#today .hero-nums')) || await vis('#today .hero-meta')) fail('hero shows the meta line instead of the big numbers');
   if (hero.main?.replace(/W$/, '') !== set.match(/at ([\d/]+) W/)[1]) fail(`hero main watts ${hero.main}, set "${set}"`);
@@ -2464,7 +2469,8 @@ async function accountRun(viewport, label) {
     return buildRide(samples, { name: `Account ride ${day}`, ftp: 210, startMs: t0, segs: null });
   };
   const rideDocs = [rideAt(0), rideAt(1), rideAt(3)];
-  const api = fakeApi({ docs: { plan: { name: 'My plan', ftp: 210, ftpSetAt: '2026-11-01T00:00:00Z', days: { '2026-11-20': 'z2-60' }, settings: { setup: 'done' } } }, rides: rideDocs });
+  const api = fakeApi({ docs: { plan: { name: 'My plan', ftp: 210, ftpSetAt: '2026-11-01T00:00:00Z', days: { '2026-11-20': 'z2-60' }, settings: { setup: 'done' } } }, rides: rideDocs,
+    connections: [{ id: 'rdg_claude', name: 'Claude', connectedAt: start, usedAt: start + 4 * 86_400_000 }, { id: 'rdg_gpt', name: 'ChatGPT', connectedAt: start, usedAt: null }] });
   const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone, acceptDownloads: true });
   await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
   await api.route(ctx);
@@ -2478,13 +2484,16 @@ async function accountRun(viewport, label) {
   await page.waitForFunction(() => /No plan yet/.test(document.querySelector('#today .hero-name')?.textContent || ''), null, { timeout: 5000 })
     .catch(async () => fail(`Today: ${await page.textContent('#today .hero-name').catch(() => 'none')}`));
   const press = (sel) => (phone ? page.tap(sel) : page.click(sel));
+  // launch session 8: the first load sends this browser's time zone (settings.timeZone, for the rider's AI coach)
+  await until(() => api.doc('plan')?.settings?.timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone, 'the time zone never reached the plan', fail);
+  const v0 = api.version('plan');
 
   // the starter block: Esc (desktop) or Cancel (phone) on its first step closes it, nothing written
   await press('#hero-pick');
   await page.waitForSelector('#setup:not(.hidden)', { timeout: 3000 });
   if (phone) await press('#su-back'); else await page.keyboard.press('Escape');
   await page.waitForSelector('#setup.hidden', { state: 'attached', timeout: 3000 }).catch(() => fail('the panel did not close from its first step'));
-  if (api.version('plan') !== 1) fail('closing the panel wrote the plan');
+  if (api.version('plan') !== v0) fail('closing the panel wrote the plan');
   await starterBlock(page, { block: 'ftp-builder', days: [1, 3, 5], cap: '90', start: 'today', fail, tap: phone });
   const plan = api.doc('plan');
   const days = Object.entries(plan.days).filter(([k]) => k >= '2026-11-25').sort();
@@ -2527,6 +2536,21 @@ async function accountRun(viewport, label) {
   const one = await page.$eval('#btn-export', (b) => { const r = b.getBoundingClientRect(); return Math.round(r.height) <= 44 && getComputedStyle(b).whiteSpace === 'nowrap'; });
   if (!one) fail('Export my data wraps onto two lines');
   ok(`${label}: Settings > Account > Export my data downloads one zip with the plan, settings, notes, workouts and each ride as JSON and FIT`);
+
+  // launch session 8: the AI apps connected through /mcp, by name, each with Disconnect (asks first, red)
+  await page.waitForFunction(() => document.querySelectorAll('#ai-list .ai-row').length === 2, null, { timeout: 5000 })
+    .catch(async () => fail(`AI apps: ${await page.textContent('#ai-list')}`));
+  const rows = await page.$$eval('#ai-list .ai-row', (rs) => rs.map((r) => /** @type {HTMLElement} */ (r).innerText.replace(/\s+/g, ' ').trim()));
+  if (!/^Claude\s*Connected Nov 20 · used yesterday\s*Disconnect$/.test(rows[0]) || !/^ChatGPT\s*Connected Nov 20 · not used yet\s*Disconnect$/.test(rows[1])) fail(`AI app rows: ${JSON.stringify(rows)}`);
+  await press('#ai-list [data-disconnect="rdg_gpt"]');
+  await page.waitForSelector('#modal:not(.hidden)', { timeout: 3000 }).catch(() => fail('Disconnect did not ask'));
+  if (!/Disconnect ChatGPT\?/.test(await page.textContent('#modal'))) fail(`Disconnect question: ${await page.textContent('#modal')}`);
+  if (!(await page.$eval('#modal-ok', (b) => b.classList.contains('danger')))) fail('Disconnect OK is not red');
+  await press('#modal-ok');
+  await page.waitForFunction(() => document.querySelectorAll('#ai-list .ai-row').length === 1, null, { timeout: 5000 }).catch(() => fail('ChatGPT still listed'));
+  if (api.state.connections.map((c) => c.id).join() !== 'rdg_claude') fail(`server connections: ${JSON.stringify(api.state.connections)}`);
+  if (await page.$eval('#ai-list', (e) => e.scrollWidth > e.clientWidth + 1)) fail('the AI apps list runs off the side');
+  ok(`${label}: Settings > Account lists the connected AI apps by name; Disconnect asks, then the app is gone on the server and from the list`);
 
   // Delete my account: the admin is refused; a rider types DELETE, then everything goes and the page loads again
   const open = async () => {

@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { zip, crc32, dosTime, deflateRaw } from '../js/zip.js';
-import { typedMatches, exportName, exportReadme, rideEntries, collectExport, exportZip, deleteError, sizeText, DELETE_WORD } from '../js/account.js';
+import { typedMatches, exportName, exportReadme, rideEntries, collectExport, exportZip, deleteError, sizeText, DELETE_WORD, connectionLine } from '../js/account.js';
 import { ApiSync, NOTES_PATH, PLAN_PATH } from '../js/api-sync.js';
 import { buildRide } from '../js/stats.js';
 import { fakeApi } from './fake-api.mjs';
@@ -174,5 +174,24 @@ ok('export: plan, settings, notes, workouts, the ride list, every ride file and 
   await assert.rejects(s.getJson(PLAN_PATH), (e) => e.status === 401, 'signed out after');
 }
 ok('ApiSync.updateText (409 retried on the returned text) and deleteAccount (admin refused)');
+
+// ------------------------------------------------------------------ connected AI apps (launch session 8)
+{
+  const now = new Date('2026-12-01T15:00:00').getTime();
+  const day = (s) => new Date(s).getTime();
+  assert.deepEqual(connectionLine({ id: 'g1', name: 'Claude', connectedAt: day('2026-11-28T10:00:00'), usedAt: day('2026-12-01T09:00:00') }, now), { name: 'Claude', sub: 'Connected Nov 28 · used today' });
+  assert.equal(connectionLine({ id: 'g2', name: 'ChatGPT', connectedAt: day('2026-11-30T10:00:00'), usedAt: day('2026-11-30T22:00:00') }, now).sub, 'Connected Nov 30 · used yesterday');
+  assert.equal(connectionLine({ id: 'g3', name: 'Gemini', connectedAt: now, usedAt: null }, now).sub, 'Connected Dec 1 · not used yet');
+  assert.equal(connectionLine({ id: 'g4', name: '', connectedAt: day('2025-12-24T10:00:00'), usedAt: day('2026-11-20T10:00:00') }, now).sub, 'Connected Dec 24, 2025 · used Nov 20');
+  assert.equal(connectionLine({ id: 'g4', name: '', connectedAt: now, usedAt: null }, now).name, 'An AI app');
+  // the API client against the fake (server/test/worker.mjs runs the same calls against the Worker)
+  const api = fakeApi({ connections: [{ id: 'rdg_a', name: 'Claude', connectedAt: now, usedAt: null }] });
+  const s = new ApiSync({ fetchImpl: api.fetchImpl });
+  assert.deepEqual((await s.connections()).map((c) => c.name), ['Claude']);
+  assert.deepEqual(await s.disconnectApp('rdg_a'), { ok: true });
+  assert.deepEqual(await s.connections(), []);
+  assert.equal(await s.disconnectApp('rdg_a'), null, 'already gone: a 404, which the client reads as nothing there');
+}
+ok('connectionLine and ApiSync.connections / disconnectApp: the AI apps list in Settings > Account');
 
 console.log(`\n${n} account tests passed`);

@@ -11,6 +11,26 @@ import { zip, deflateRaw } from './zip.js';
 /** @typedef {import('./types.js').RideDoc} RideDoc */
 /** @typedef {import('./zip.js').ZipEntry} ZipEntry */
 
+/**
+ * @typedef {object} Connection An AI app connected through Rodillo's MCP server (GET /api/connections, launch session 8).
+ * @property {string} id
+ * @property {string} name   the app's name, as it registered (Claude, ChatGPT, Gemini, ...)
+ * @property {number} connectedAt  Unix ms
+ * @property {number | null} usedAt  Unix ms of its last tool call (to the hour), null before the first
+ */
+
+/** A day for people: "Dec 1" (with the year when it isn't this year's). @param {number} ms @param {number} now */
+const shortDay = (ms, now) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(new Date(ms).getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });
+
+/**
+ * One connected AI app as Settings > Account lists it: its name, and "Connected Dec 1 · used today". Pure.
+ * @param {Connection} c @param {number} now
+ */
+export function connectionLine(c, now) {
+  const day = (ms) => { const k = (x) => new Date(x).toDateString(); return k(ms) === k(now) ? 'today' : k(ms) === k(now - 86_400_000) ? 'yesterday' : shortDay(ms, now); };
+  return { name: c.name || 'An AI app', sub: `Connected ${shortDay(c.connectedAt, now)} · ${c.usedAt ? `used ${day(c.usedAt)}` : 'not used yet'}` };
+}
+
 /** What Delete my account asks the rider to type. */
 export const DELETE_WORD = 'DELETE';
 /** Ride files fetched at once while exporting (each is one GET). */

@@ -1,7 +1,7 @@
 // js/dates.js: the shared day keys (app.js, library.js, training.js and stats.js all use these, no copies).
 // Run in other time zones too: TZ=America/Santiago node test/dates.mjs, TZ=Asia/Tokyo ...
 import assert from 'node:assert/strict';
-import { dkey, dayDate, addDays, mondayOf } from '../js/dates.js';
+import { dkey, dayDate, addDays, mondayOf, tzChange, browserTimeZone } from '../js/dates.js';
 
 let n = 0;
 const ok = (name) => { n++; console.log('ok -', name); };
@@ -36,5 +36,14 @@ for (const [day, want] of [['2026-11-16', '2026-11-16'], ['2026-11-18', '2026-11
   assert.equal(m.getHours(), 12);
 }
 ok('mondayOf: Monday of the week (Sunday belongs to the week before), at noon');
+
+// launch session 8: the rider's time zone for their AI coach, from the browser, saved only when it changes
+assert.equal(tzChange(undefined, 'America/Santiago'), 'America/Santiago', 'first time: saved');
+assert.equal(tzChange('America/Chicago', 'America/Santiago'), 'America/Santiago', 'moved: saved');
+assert.equal(tzChange('America/Santiago', 'America/Santiago'), null, 'the same: nothing to save');
+assert.equal(tzChange('America/Santiago', null), null, 'the browser can\'t say: keep what is saved');
+assert.equal(tzChange(null, ''), null);
+assert.equal(typeof browserTimeZone(), 'string', 'Node knows its zone');
+ok('tzChange / browserTimeZone: the time zone is saved when the browser has one that differs');
 
 console.log(`dates: ${n} tests passed`);

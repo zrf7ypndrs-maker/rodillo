@@ -20,7 +20,7 @@
 <body>
 <div class="wrap">
   <div class="brand" style="margin-bottom:22px"><span class="logo"></span>rodillo · Privacy</div>
-  <p class="updated">Last updated November 30, 2026</p>
+  <p class="updated">Last updated December 1, 2026</p>
 
   <div class="card">
     <h3>In short</h3>
@@ -32,7 +32,8 @@
     <ul>
       <li><b>From Google, when you sign in:</b> your name, email address and profile picture link. Rodillo doesn't keep Google's access keys and never reads anything else from your Google account.</li>
       <li><b>Your rides:</b> power, heart rate, cadence, speed and time for every second of each ride, plus the ride's summary (training load, time in zones, best efforts). Rides you import from Strava or Garmin are stored the same way.</li>
-      <li><b>About you and your training:</b> weight, FTP, your settings, your bikes and bike photos, your training plan, coach notes and the workouts you build.</li>
+      <li><b>About you and your training:</b> weight, FTP, your settings (including your time zone, from your browser), your bikes and bike photos, your training plan, coach notes and the workouts you build.</li>
+      <li><b>If you connect an AI assistant:</b> its name, when you connected it and last used it, scrambled forms of its access keys, and how many requests it made today (see below).</li>
       <li><b>To keep you signed in:</b> a sign-in record per browser, with the network address and browser type it was made from. It ends when you sign out or after 60 days.</li>
       <li><b>Invites:</b> the invite code you joined with. Wrong invite codes are counted per network for an hour, using a scrambled form of the network address, deleted after a day.</li>
     </ul>
@@ -57,13 +58,18 @@
 
   <div class="card">
     <h3>Outside services</h3>
-    <p>Only two: <b>Google</b>, for signing in, and <b>Cloudflare</b>, for hosting. Nothing else receives your data.</p>
+    <p>Only two: <b>Google</b>, for signing in, and <b>Cloudflare</b>, for hosting. Nothing else receives your data, unless you connect an AI assistant yourself (below).</p>
   </div>
 
-  <!-- Launch session 9 (connect Claude) fills this section: what Claude reads and changes, and how to disconnect it. -->
-  <div class="card" id="claude">
-    <h3>Connecting Claude</h3>
-    <p>Not available yet. When you can connect Claude to Rodillo as a coach, this section will say exactly what it can read and change, and how to disconnect it.</p>
+  <!-- Launch session 8: a rider's own AI assistant, connected through Rodillo's MCP server (rodillo.app/mcp). -->
+  <div class="card" id="ai">
+    <h3>Connecting an AI assistant</h3>
+    <p>You can connect your own AI assistant to Rodillo as a coach, by adding <b>https://rodillo.app/mcp</b> in that app. You sign in with the same Google account and approve it on a Rodillo page that names the app. Nothing is connected unless you do this.</p>
+    <p><b>What it can read:</b> your rides (summaries and intervals, not second-by-second data), your training load, your plan, your workouts, your FTP, your time zone and your coach notes.</p>
+    <p><b>What it can change:</b> your plan's days, the coach workouts it adds, your FTP, and new lines in your coach notes' change log. It can't delete rides, see your bike photos, change your account or reach anyone else's data.</p>
+    <p><b>Only for you:</b> it acts only on your own account, only while you use it, and it can make at most 500 requests a day. Its access ends when you disconnect it, when your account is paused, or when it's deleted.</p>
+    <p><b>Your chats stay with your AI provider:</b> what you say to the assistant, and what it answers, are kept by the company that runs it under its own privacy policy, not by Rodillo. Rodillo stores only what the assistant writes into your account, plus the app's name and when you connected it.</p>
+    <p><b>To disconnect:</b> Settings &gt; Account &gt; AI assistants &gt; Disconnect. It stops working at once. You can also remove it in the AI app itself.</p>
   </div>
 
   <div class="card">
