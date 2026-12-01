@@ -14,6 +14,7 @@ import {
   choicesDone, plusDays, weekdayOf, daysBetween,
 } from '../js/starter.js';
 import { DEFAULT_SETTINGS } from '../js/engine/session.js';
+import { dayEntries, dayTaken } from '../js/planday.js';
 
 let n = 0;
 const ok = (name) => { n++; console.log('ok -', name); };
@@ -45,6 +46,20 @@ ok('checkPlan / isHard: the daily.mjs --check rules, now shared');
   const bad = run({ ftp: 200, maxMinutes: 45, days: { '2026-12-01': 'z2-60' } });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /over the 45-min cap/);
+  // days with several sessions (launch session 9): the list rules, and the brief reads them
+  const list = run({ ftp: 200, maxMinutes: 60, days: { '2026-12-01': ['strength', 'z2-45'], '2026-12-02': 'z2-60', '2026-12-03': ['z2-45', 'vo2-4x4-108'] } });
+  assert.equal(list.status, 0, list.stderr);
+  assert.match(list.stdout, /Plan OK: 3 days/);
+  const badList = run({ ftp: 200, days: { '2026-12-01': ['rest', 'z2-45'], '2026-12-02': ['strength', 'strength'] } });
+  assert.equal(badList.status, 1);
+  assert.match(badList.stderr, /"rest" can't share a day[^]*"strength" twice/);
+  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify({ rides: [{ id: '2026-12-02T0700', name: 'Zone 2', workoutId: 'z2-45', durSec: 2700, tss: 30 }] }));
+  fs.writeFileSync(path.join(dir, 'coach', 'plan.json'), JSON.stringify({ name: 'B', ftp: 200, days: { '2026-12-02': ['z2-45', 'vo2-4x4-108'], '2026-12-03': ['strength', 'z2-45'] } }));
+  const brief = spawnSync(process.execPath, [path.join(root, 'tools', 'daily.mjs'), dir, '2026-12-03'], { encoding: 'utf8' });
+  assert.equal(brief.status, 0, brief.stderr);
+  assert.match(brief.stdout, /2026-12-02 Wed {2}z2-45 {2}AS PLANNED: Zone 2 TSS 30 {2}\(day: z2-45 \+ vo2-4x4-108\)/);
+  assert.match(brief.stdout, /2026-12-02 Wed {2}vo2-4x4-108 \(HARD\) {2}SUBSTITUTED/);
+  assert.match(brief.stdout, /> 2026-12-03 Thu {2}strength\n {6}\+ Zone 2, 45 min/);
   fs.rmSync(dir, { recursive: true });
 }
 ok('tools/daily.mjs --check still answers Plan OK / PLAN CHECK FAILED through it');
@@ -93,17 +108,17 @@ function holds(c, plan, { known, today = TODAY, label }) {
   for (const [k, v] of all) {
     assert.ok(c.days.includes(weekdayOf(k)), `${label}: ${k} ${v} is on a day the rider didn't pick`);
     assert.ok(k >= b.start && k <= b.end && k >= today, `${label}: ${k} outside the block`);
-    assert.ok(!before.days?.[k], `${label}: ${k} was already planned`);
+    assert.ok(!dayTaken(before.days?.[k]), `${label}: ${k} was already planned`);
     if (v !== 'rest') {
       assert.ok(library.has(v), `${label}: ${v} is a library workout`);
       assert.ok(mins(v) <= c.cap + 0.5, `${label}: ${k} ${v} is ${mins(v)} min, over ${c.cap}`);
     }
   }
   // days already in the plan stay exactly as they were
-  for (const [k, v] of Object.entries(before.days || {})) assert.equal(after.days[k], v, `${label}: ${k} kept`);
+  for (const [k, v] of Object.entries(before.days || {})) assert.deepEqual(after.days[k], v, `${label}: ${k} kept`);
   assert.deepEqual(written.sort(), Object.keys(b.entries).sort());
   // 48 h between hard sessions, counting the plan's own days
-  const hardKeys = Object.entries(after.days).filter(([, v]) => isHard(library.get(v))).map(([k]) => k).filter((k) => k >= plusDays(b.start, -2)).sort();
+  const hardKeys = Object.entries(after.days).filter(([, v]) => dayEntries(v).some((e) => isHard(library.get(e)))).map(([k]) => k).filter((k) => k >= plusDays(b.start, -2)).sort();
   for (let i = 1; i < hardKeys.length; i++) assert.ok(daysBetween(hardKeys[i - 1], hardKeys[i]) >= 2, `${label}: hard ${hardKeys[i - 1]} and ${hardKeys[i]} are under 48 h apart`);
   // at most hardPerWeek hard sessions in each build week; week 4 has no hard session but the retest
   for (let w = 0; w < BLOCK_WEEKS; w++) {
@@ -192,6 +207,23 @@ ok('live check case: Get fitter on Mon, Wed, Fri at 60 min keeps first-run\'s ra
   assert.equal(old.after.maxMinutes, 90);
 }
 ok('days already in the plan are kept, count for the 48 hours, and keep maxMinutes honest');
+
+// ------------------------------------------------------------------ days with several sessions (launch session 9)
+{
+  const plan = { name: 'x', ftp: 230, ftpSetAt: '2026-10-01', days: { '2026-12-01': ['strength', 'z2-45'], '2026-12-03': ['z2-45', 'vo2-4x4-108'] } };
+  const c = { block: 'ftp-builder', days: [0, 1, 2, 3, 4], cap: 60, start: 'today' };
+  const { b, after } = holds(c, plan, { known: true, label: 'list days' });
+  assert.deepEqual(after.days['2026-12-01'], ['strength', 'z2-45'], 'a day with entries is never touched');
+  assert.deepEqual(after.days['2026-12-03'], ['z2-45', 'vo2-4x4-108']);
+  assert.ok(!b.entries['2026-12-01'] && !b.entries['2026-12-03']);
+  assert.ok(!isHard(library.get(after.days['2026-12-02'])) && !isHard(library.get(after.days['2026-12-04'])), 'the VO2 inside a list counts for the 48 hours');
+  const notes = blockNotes('', b, c, TODAY, library);
+  assert.match(notes, /2026-12-01 strength \(strength\) \+ Zone 2, 45 min \(z2-45\)/, 'kept list days in the notes');
+  // a ramp test inside a list is the block's opening test
+  const ramp = buildBlock({ block: 'get-fitter', days: [0, 2, 4], cap: 60, start: 'today' }, { plan: { days: { '2026-12-01': ['strength', RAMP] } }, library, today: TODAY, ftpKnown: false });
+  assert.ok(!Object.entries(ramp.entries).some(([k, v]) => v === RAMP && k < plusDays(ramp.start, 21)), 'no second ramp test in the build weeks');
+}
+ok('starter blocks with list days: kept as they are, their hard sessions count, a planned ramp test inside one counts');
 
 // ------------------------------------------------------------------ caps
 {

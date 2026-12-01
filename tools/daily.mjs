@@ -10,6 +10,7 @@ import path from 'node:path';
 import { loadSeries, formLabel } from '../js/stats.js';
 import { flatten, totalDuration, estimateTSS } from '../js/engine/workout.js';
 import { checkPlan, isHard as hardAt } from '../js/plancheck.js';
+import { dayEntries, dayRides } from '../js/planday.js';
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const dir = path.resolve(process.argv[2] || '../rodillo-data');
@@ -104,8 +105,8 @@ const lastOfType = new Map();
 for (const r of scored) lastOfType.set(typeOf(woOf(r.workoutId)), r); // rides are oldest first: the last one wins
 if (!lastOfType.size) console.log('  none');
 for (const [type, r] of lastOfType) console.log(`  ${type}: ${r.id.slice(0, 10)} ${r.workoutId}  avg ${r.compliance.avg}%, min ${r.compliance.min}%${r.compliance.min < 90 ? '  >> UNDER 90%' : ''}`);
-const todayW = woOf(plan.days?.[today]);
-if (todayW) {
+// a day can hold several sessions (launch session 9): each of today's rides gets its line
+for (const todayW of dayRides(plan.days?.[today]).map(woOf).filter(Boolean)) {
   const last = lastOfType.get(typeOf(todayW));
   console.log(`  Today is ${typeOf(todayW)}${isHard(todayW) ? ' (HARD)' : ''}: last of this type ${last ? `min ${last.compliance.min}%${last.compliance.min < 90 ? ' >> SCALE TO 97% (ERG only)' : ''}` : 'none on file'}`);
 }
@@ -125,13 +126,16 @@ const rodePlanned = (k, v) => ridesOn(k).some((r) => r.workoutId && (r.workoutId
 const isOptional = (k) => (plan.optional || []).includes(k);
 console.log('\nPlan vs done, last 7 days:');
 for (let i = -7; i < 0; i++) {
-  const k = addDays(today, i), v = plan.days?.[k];
-  if (!v || v === 'rest' || v === 'strength') { console.log(`  ${k} ${dow(k)}  ${v || '-'}`); continue; }
-  const done = ridesOn(k), tag = `${v}${isHard(library.get(v)) ? ' (HARD)' : ''}${isOptional(k) ? ' (optional)' : ''}`;
-  const status = rodePlanned(k, v) ? 'AS PLANNED: ' + done.map((r) => `${r.name} TSS ${r.tss}`).join(', ')
-    : done.length ? 'SUBSTITUTED, rode ' + done.map((r) => `${r.name}${r.workoutId ? ` [${r.workoutId}]` : ''} TSS ${r.tss}`).join(', ') + ' instead'
-      : 'NOT RIDDEN';
-  console.log(`  ${k} ${dow(k)}  ${tag}  ${status}`);
+  const k = addDays(today, i), all = dayEntries(plan.days?.[k]), rideIds = dayRides(plan.days?.[k]);
+  if (!rideIds.length) { console.log(`  ${k} ${dow(k)}  ${all.join(' + ') || '-'}`); continue; }
+  const done = ridesOn(k);
+  for (const v of rideIds) {
+    const tag = `${v}${isHard(library.get(v)) ? ' (HARD)' : ''}${isOptional(k) ? ' (optional)' : ''}`;
+    const status = rodePlanned(k, v) ? 'AS PLANNED: ' + (rideIds.length > 1 ? done.filter((r) => r.workoutId && (r.workoutId === v || r.workoutId.startsWith(v + '-'))) : done).map((r) => `${r.name} TSS ${r.tss}`).join(', ')
+      : done.length ? 'SUBSTITUTED, rode ' + done.map((r) => `${r.name}${r.workoutId ? ` [${r.workoutId}]` : ''} TSS ${r.tss}`).join(', ') + ' instead'
+        : 'NOT RIDDEN';
+    console.log(`  ${k} ${dow(k)}  ${tag}  ${status}${all.length > 1 ? `  (day: ${all.join(' + ')})` : ''}`);
+  }
 }
 
 // ---- HARD sessions missed earlier this Mon-Sun week (DAILY.md "Missed sessions")
@@ -140,13 +144,14 @@ const monday = addDays(today, -((new Date(today + 'T12:00:00Z').getUTCDay() + 6)
 const sunday = addDays(monday, 6);
 const missed = [];
 for (let k = monday; k < today; k = addDays(k, 1)) {
-  const v = plan.days?.[k];
-  if (!v || ['rest', 'strength'].includes(v) || isOptional(k) || !isHard(library.get(v)) || rodePlanned(k, v)) continue;
-  let madeUp = false;
-  for (let j = addDays(k, 1); j <= sunday; j = addDays(j, 1)) {
-    if (j < today ? rodePlanned(j, v) : plan.days?.[j] === v) madeUp = true;
+  for (const v of dayRides(plan.days?.[k])) {
+    if (isOptional(k) || !isHard(library.get(v)) || rodePlanned(k, v)) continue;
+    let madeUp = false;
+    for (let j = addDays(k, 1); j <= sunday; j = addDays(j, 1)) {
+      if (j < today ? rodePlanned(j, v) : dayEntries(plan.days?.[j]).includes(v)) madeUp = true;
+    }
+    if (!madeUp) missed.push({ k, v, subs: ridesOn(k) });
   }
-  if (!madeUp) missed.push({ k, v, subs: ridesOn(k) });
 }
 for (const m of missed) {
   const what = m.subs.length ? `rode ${m.subs.map((r) => r.name).join(', ')} instead` : 'not ridden';
@@ -156,9 +161,8 @@ for (const m of missed) {
 // ---- Next 7 days
 console.log(`\nPlan "${plan.name}" (FTP ${plan.ftp} W${plan.ftpSetAt ? `, set ${plan.ftpSetAt}${plan.ftpSource ? ` from ${plan.ftpSource}` : ''}` : ', not tested yet'}${plan.maxMinutes ? `, max ${plan.maxMinutes} min per ride` : ''}), today + 6:`);
 for (let i = 0; i < 7; i++) {
-  const k = addDays(today, i), v = plan.days?.[k];
-  const w = v && library.get(v);
-  const what = !v ? 'nothing planned' : w ? describe(w) : v;
+  const k = addDays(today, i), list = dayEntries(plan.days?.[k]);
+  const what = !list.length ? 'nothing planned' : list.map((v) => (library.get(v) ? describe(library.get(v)) : v)).join('\n      + ');
   const note = plan.notes?.[k] ? `\n      note: ${plan.notes[k]}` : '';
   const d = plan.daily?.[k] ? `\n      already decided: ${plan.daily[k].action}: ${plan.daily[k].reason}` : '';
   console.log(`  ${i === 0 ? '>' : ' '} ${k} ${dow(k)}  ${what}${note}${d}`);

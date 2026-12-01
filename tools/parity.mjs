@@ -11,6 +11,7 @@
 // Bike photos aren't in the export: the import's second run compares them (it reports "Nothing to change").
 // Exit code 0 when everything matches or differs only where the import means it to (listed as "expected").
 import fs from 'node:fs';
+import { dayEntries, dayValue } from '../js/planday.js';
 import path from 'node:path';
 import { loadSeries, loadNow, weekly, powerCurve, ftpEstimate } from '../js/stats.js';
 import { dkey, dayDate, addDays } from '../js/dates.js';
@@ -56,7 +57,8 @@ function effectiveSettings(plan, github) {
 }
 
 /** The plan's view of one day. */
-const dayView = (plan, k) => ({ day: plan?.days?.[k] ?? null, note: plan?.notes?.[k] ?? null, optional: (plan?.optional || []).includes(k), daily: plan?.daily?.[k] ?? null });
+const dayView = (plan, k) => ({ day: dayValue(dayEntries(plan?.days?.[k])) ?? null, // a list or one entry, as stored (launch session 9)
+  note: plan?.notes?.[k] ?? null, optional: (plan?.optional || []).includes(k), daily: plan?.daily?.[k] ?? null });
 
 /** Plan keys the import writes on purpose (js/dataimport.js importPlan): differences there are expected. */
 const EXPECTED_PLAN = /^(settings\.(setup|garage)|settingsSetAt\.(setup|garage))$/;

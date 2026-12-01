@@ -14,6 +14,7 @@ import { totalDuration } from './engine/workout.js';
 import { dkey, dayDate, addDays } from './dates.js';
 import { DEFAULT_SETTINGS } from './engine/session.js';
 import { isHard } from './plancheck.js';
+import { dayEntries, dayHas, dayTaken, allEntries } from './planday.js';
 
 /** @typedef {import('./types.js').Workout} Workout */
 /** @typedef {import('./types.js').Plan} Plan */
@@ -38,7 +39,7 @@ import { isHard } from './plancheck.js';
  * @property {number} hardPerWeek
  * @property {boolean} ramp    a ramp test opens the block (or one already planned counts)
  * @property {boolean} retest  a ramp test closes it
- * @property {Record<string, string>} kept  days inside the block the plan already had (day key -> what it has)
+ * @property {Record<string, import('./types.js').PlanDay>} kept  days inside the block the plan already had (day key -> what it has)
  */
 
 export const BLOCK_WEEKS = 4;
@@ -122,19 +123,19 @@ export function buildBlock(c, { plan, library, today, ftpKnown: known }) {
   const have = plan?.days || {};
   const ftp = plan?.ftp || DEFAULT_SETTINGS.ftp;
   const fits = (id) => { const w = library.get(id); return !!w && totalDuration(w) <= c.cap * 60 + 30; };
-  const hardDay = (key) => { const v = have[key]; return !!v && isHard(library.get(v), ftp); };
+  const hardDay = (key) => dayEntries(have[key]).some((v) => isHard(library.get(v), ftp)); // any hard session that day
   const H = hardPerWeek(picked.length, c.cap);
   const slots = def.slots(c.cap).slice(0, H);
   /** @type {Record<string, string>} */ const entries = {};
   /** @type {Record<string, string>} */ const notes = {};
-  /** @type {Record<string, string>} */ const kept = {};
+  /** @type {Record<string, import('./types.js').PlanDay>} */ const kept = {};
   // a hard day just before the block counts for the 48 hours (first-run's ramp test on its own day, say)
   let lastHard = null;
   for (let k = plusDays(start, -2); k < start; k = plusDays(k, 1)) if (hardDay(k)) lastHard = k;
   // a ramp test already planned from today up to the end of week 1 is the block's opening test
-  const rampPlanned = Object.entries(have).some(([k, v]) => v === RAMP && k >= today && k <= plusDays(start, 6));
+  const rampPlanned = Object.entries(have).some(([k, v]) => dayHas(v, RAMP) && k >= today && k <= plusDays(start, 6));
   let needRamp = !known && !rampPlanned;
-  const free = (key) => !have[key] && key >= today && picked.includes(weekdayOf(key));
+  const free = (key) => !dayTaken(have[key]) && key >= today && picked.includes(weekdayOf(key));
   const spaced = (key) => !lastHard || daysBetween(lastHard, key) >= 2;
 
   for (let week = 0; week < BLOCK_WEEKS; week++) {
@@ -142,7 +143,7 @@ export function buildBlock(c, { plan, library, today, ftpKnown: known }) {
     let hard = 0;
     for (let i = 0; i < 7; i++) {
       const key = plusDays(start, week * 7 + i);
-      if (have[key]) { kept[key] = have[key]; if (hardDay(key)) { lastHard = key; hard++; } } else if (free(key)) keys.push(key);
+      if (dayTaken(have[key])) { kept[key] = have[key]; if (hardDay(key)) { lastHard = key; hard++; } } else if (free(key)) keys.push(key);
     }
     if (week === BLOCK_WEEKS - 1) { lastWeek(keys, { def, entries, notes, spaced, fits }); break; }
     const todays = slots.map((s) => s[week]).filter(fits);
@@ -207,13 +208,13 @@ export function applyBlock(plan, b, library, at) {
   plan.days ||= {};
   const written = [];
   for (const [k, v] of Object.entries(b.entries)) {
-    if (plan.days[k]) continue;
+    if (dayTaken(plan.days[k])) continue; // never a day that already has entries
     plan.days[k] = v;
     written.push(k);
     if (b.notes[k]) (plan.notes ||= {})[k] = b.notes[k];
   }
   plan.name = b.name;
-  const longest = Math.max(0, ...Object.values(plan.days).map((v) => library.get(v)).filter(Boolean).map((w) => totalDuration(w)));
+  const longest = Math.max(0, ...allEntries(plan.days).map((v) => library.get(v)).filter(Boolean).map((w) => totalDuration(w)));
   if (longest <= b.cap * 60 + 30) plan.maxMinutes = b.cap;
   else delete plan.maxMinutes; // an older day is longer: the cap stays in the notes, not as a plan-wide limit
   plan.starter = { block: b.id, start: b.start, end: b.end, days: b.days.map((d) => WEEKDAYS[d]), maxMinutes: b.cap, at };
@@ -253,7 +254,7 @@ export function blockNotes(existing, b, c, today, library) {
     weeks.push(`- Week ${w + 1} (${short(from)})${w === BLOCK_WEEKS - 1 ? ', easier' : ''}: ${items.join('; ') || 'nothing new'}`);
   }
   const kept = Object.keys(b.kept).sort();
-  if (kept.length) weeks.push(`- Kept as they were: ${kept.map((k) => `${k} ${name(b.kept[k])}`).join(', ')}`);
+  if (kept.length) weeks.push(`- Kept as they were: ${kept.map((k) => `${k} ${dayEntries(b.kept[k]).map(name).join(' + ')}`).join(', ')}`);
   const block = `${BLOCKS[b.id].name} starter block, ${b.start} to ${b.end}`;
   const change = `- ${today}: ${block} picked in the app (${days}, ${b.cap} min, ${Object.keys(b.entries).length} days written, days already in the plan kept).`;
   const body = `## Their rules\n${rules.join('\n')}\n\n## Coach defaults\n${defaults.join('\n')}\n\n## The block\n${block}\n${weeks.join('\n')}\n`;

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { zip } from '../js/zip.js';
 import { buildRide } from '../js/stats.js';
-import { ApiSync, PRINT_CHARS } from '../js/api-sync.js';
+import { ApiSync, PRINT_CHARS, PLAN_PATH } from '../js/api-sync.js';
 import { collectExport } from '../js/account.js';
 import { checkPlan } from '../js/plancheck.js';
 import {
@@ -20,6 +20,7 @@ import { fakeApi } from './fake-api.mjs';
 let n = 0;
 const ok = (name) => { n++; console.log('ok -', name); };
 const enc = new TextEncoder();
+const dec = new TextDecoder();
 const NOW = '2026-11-30T20:10:00.000Z';
 const LATER = '2026-11-30T21:00:00.000Z';
 
@@ -344,5 +345,34 @@ const files = await openDataZip(githubZip(base.files));
   assert.ok(caught.includes('rides: count') && caught.includes('rides: ids only on one side'), caught.join(', '));
   ok(`parity (tools/parity.mjs): after the import the export matches rodillo-data on all ${rows.length} rows, and a missing ride is caught`);
 }
+
+// ------------------------------------------------------------------ several sessions a day (launch session 9)
+{
+  const fake = testAccount();
+  const api = new ApiSync({ fetchImpl: fake.fetchImpl });
+  await runImport(api, dataFromFiles(files), { library: LIBRARY, now: () => NOW, confirm: yes() });
+  const repoPlan = JSON.parse(dec.decode(files.get('coach/plan.json')));
+  const stored = (await api.getJson(PLAN_PATH)).json;
+  assert.deepEqual(stored.days, repoPlan.days, 'rodillo-data\'s one-entry days come in exactly as they are');
+  assert.ok(Object.values(stored.days).every((d) => typeof d === 'string'), 'no day became a list');
+  // a list written on rodillo.app round-trips through Export my data
+  await api.updatePlan((p) => { p.days['2026-12-03'] = ['strength', 'z2-45']; });
+  const entries = await collectExport(api, { settings: {}, today: '2026-11-30' });
+  const planEntry = entries.find((e) => e.name.endsWith('/plan.json'));
+  const exported = JSON.parse(typeof planEntry.data === 'string' ? planEntry.data : dec.decode(planEntry.data));
+  assert.deepEqual(exported.days['2026-12-03'], ['strength', 'z2-45']);
+  assert.deepEqual(exported.days, { ...repoPlan.days, '2026-12-03': ['strength', 'z2-45'] });
+  // parity reads a day the same whether it is stored as one entry or a one-item list, and catches a real difference
+  const exp = stripTop(new Map(entries.map((e) => [e.name, typeof e.data === 'string' ? enc.encode(e.data) : e.data])));
+  const app = sideFromFiles(exp).side, gh = sideFromFiles(files).side;
+  const day = Object.keys(repoPlan.days).sort().find((k) => k >= '2026-11-30');
+  const oneItem = { ...app, plan: { ...app.plan, days: { ...app.plan.days, [day]: [app.plan.days[day]] } } };
+  const row = (side) => compareSides(gh, side, { today: day }).find((r) => r.what.startsWith('Today ('));
+  assert.ok(row(oneItem).same, 'a one-item list reads as the one entry');
+  const two = { ...app, plan: { ...app.plan, days: { ...app.plan.days, [day]: [app.plan.days[day], 'strength'] } } };
+  assert.equal(row(two).same, false);
+  assert.match(row(two).app, /strength/);
+}
+ok('several sessions a day: the import keeps one-entry days, a list round-trips through the export, parity reads both');
 
 console.log(`\n${n} dataimport tests passed`);
