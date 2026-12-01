@@ -408,7 +408,11 @@ test('signed out, the root and /index.html get only the sign-in page: no app scr
   const forged = await w.request('/', { headers: { cookie: 'better-auth.session_token=forged.value' } });
   assert.ok(isSignInPage(await forged.text()), 'a forged cookie is signed out');
   assert.equal((await w.request('/', { method: 'POST' })).status, 405);
-  for (const p of ['/signin.js', '/signin-view.js', '/admin.css', '/icons/pin.svg', '/fonts/archivo.woff2']) assert.equal((await w.request(p)).status, 200, p);
+  for (const p of ['/signin.js', '/signin-view.js', '/admin.css', '/icons/pin.svg', '/icons/icon-192.png', '/fonts/archivo.woff2']) assert.equal((await w.request(p)).status, 200, p);
+  // launch session 8: it's the public home page Google's brand verification needs (what Rodillo is, Google's use,
+  // the consent screen's privacy link, a contact), with no rider data and no session needed
+  const home = await (await w.request('/')).text();
+  for (const want of [/indoor cycling app/, /What Google sign-in is for/, /href="https:\/\/rodillo\.app\/privacy"/, /mailto:agustin\.lagoscharme@gmail\.com/]) assert.match(home, want);
   // the privacy page stays public: Google's consent screen links to it
   const privacy = await w.request('/privacy');
   assert.equal(privacy.status, 200);

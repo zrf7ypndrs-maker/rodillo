@@ -9,7 +9,7 @@ import {
   RIDER_LABEL, actionsFor, ago, countLine, detailLine, emailConfirms, errorText, expiresIn, localDates, riderActions, riderCount, riderError, riderLine,
   shareData, shareText,
 } from '../public/admin-view.js';
-import { escapeHtml, notAllowedPage, pausedPage, signInPage } from '../src/pages.js';
+import { adminPage as adminPageHtml, escapeHtml, notAllowedPage, pausedPage, signInPage } from '../src/pages.js';
 import { activeSession, deleteSql, ownKeys, refuseTarget, toMs, toRider } from '../src/riders.js';
 import { signInView } from '../public/signin-view.js';
 import { migrationsSql } from '../tools/auth-schema.mjs';
@@ -97,13 +97,26 @@ test('the sign-in page at the root: invite-only, and a clear line for every way 
   for (const v of [plain, signInView({ signin: 'done' }), signInView({ error: 'x' })]) assert.doesNotMatch(`${v.title} ${v.body} ${v.error}`, /GitHub|demo/i);
 });
 
-test('the sign-in page has no app in it and links the privacy page', () => {
+test('the root signed out is the public home page: what Rodillo is, sign-in, Google use, privacy and contact, no app', () => {
   const html = signInPage();
   assert.match(html, /Rodillo is invite-only/);
   assert.match(html, /Continue with Google/);
   assert.match(html, /invite link/);
-  assert.match(html, /href="\/privacy"/);
-  assert.doesNotMatch(html, /js\/app\.js|Demo/);
+  // launch session 8, Google's brand verification: the name and logo as on the consent screen, the app's purpose,
+  // what Google sign-in is for, the privacy link exactly as the consent screen has it, a contact; indexable
+  assert.match(html, /<p class="name">Rodillo<\/p>/);
+  assert.match(html, /src="\/icons\/icon-192\.png"/);
+  for (const want of [/indoor cycling app/, /web browser/, /smart trainer, heart rate strap and handlebar controllers/, /ERG mode/, /slope mode/, /training plan/, /connect your own AI assistant/]) assert.match(html, want);
+  assert.match(html, /What Google sign-in is for/);
+  assert.match(html, /name and email address/);
+  assert.match(html, /only to identify your account/);
+  assert.match(html, /href="https:\/\/rodillo\.app\/privacy"/);
+  assert.match(html, /href="mailto:agustin\.lagoscharme@gmail\.com"/);
+  assert.match(html, /<meta name="description"/);
+  assert.doesNotMatch(html, /noindex/);
+  assert.doesNotMatch(html, /zwift|claude|chatgpt|gemini/i, 'no other product named on the public page (Agustín, Dec 1)');
+  assert.doesNotMatch(html, /js\/app\.js|Demo|id="home"|data-tab/);
+  assert.match(adminPageHtml(), /noindex/, 'the admin page stays out of search');
 });
 
 test('nothing written for Agustín has an em dash', async () => {

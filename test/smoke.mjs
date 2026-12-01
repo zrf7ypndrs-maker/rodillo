@@ -2573,8 +2573,9 @@ async function signInPageRun(viewport, label) {
     if (u.pathname === '/') return r.fulfill({ status: 200, headers: PAGE_HEADERS, body: u.searchParams.get('error') === 'account_paused' ? pausedPage() : signInPage() });
     if (u.pathname === '/api/auth/sign-in/social') { started = JSON.parse(r.request().postData()); return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: 'https://example.com/google' }) }); }
     if (u.host === 'example.com') return r.fulfill({ status: 200, contentType: 'text/html', body: '<title>Google</title>' });
-    const file = path.join(pub, u.pathname);
-    if (!file.startsWith(pub) || !fs.existsSync(file)) return r.fulfill({ status: 404, body: '' });
+    // public/ first, then the app's icons (the home page shows icons/icon-192.png, as the Worker's .site has it)
+    const file = [path.join(pub, u.pathname), path.join(root, u.pathname)].find((f) => (f.startsWith(pub) || f.startsWith(path.join(root, 'icons'))) && fs.existsSync(f));
+    if (!file) return r.fulfill({ status: 404, body: '' });
     return r.fulfill({ status: 200, contentType: TYPES[path.extname(file)] || 'application/octet-stream', body: fs.readFileSync(file) });
   });
   const page = await ctx.newPage();
@@ -2587,10 +2588,24 @@ async function signInPageRun(viewport, label) {
   const seen = await page.evaluate(() => ({ title: document.querySelector('#title').textContent, text: document.body.innerText, font: getComputedStyle(document.body).fontFamily, btn: document.querySelector('#signin').getBoundingClientRect().height, wide: document.documentElement.scrollWidth }));
   if (seen.title !== 'Rodillo is invite-only' || !/Continue with Google/.test(seen.text) || !/invite link/.test(seen.text) || /Demo|Today|Workouts/.test(seen.text)) fail(`page: ${JSON.stringify(seen)}`);
   if (!/Archivo/.test(seen.font) || seen.btn < 44 || seen.wide > viewport.width) fail(`look: ${JSON.stringify(seen)}`);
+  // launch session 8: the public home page Google's brand verification asks for: the name and logo, what Rodillo is,
+  // what Google sign-in is for, the privacy page (the consent screen's link) and the contact, readable on the phone
+  await page.waitForFunction(() => /** @type {HTMLImageElement} */ (document.querySelector('.app-icon')).naturalWidth > 0, null, { timeout: 3000 }).catch(() => fail('the logo did not load'));
+  const home = await page.evaluate(() => ({
+    name: document.querySelector('.hero-brand .name').textContent,
+    privacy: document.querySelector('.foot a[href$="/privacy"]')?.getAttribute('href'),
+    mail: document.querySelector('.foot a[href^="mailto:"]')?.getAttribute('href'),
+    about: document.querySelector('.about').textContent,
+    google: document.querySelector('#google-title')?.parentElement.textContent,
+    size: parseFloat(getComputedStyle(document.querySelector('.about p')).fontSize),
+  }));
+  if (home.name !== 'Rodillo' || home.privacy !== 'https://rodillo.app/privacy' || home.mail !== 'mailto:agustin.lagoscharme@gmail.com') fail(`home page links: ${JSON.stringify(home)}`);
+  if (!/indoor cycling app/.test(home.about) || !/smart trainer/.test(home.about) || !/ERG/.test(home.about) || !/your own AI assistant/.test(home.about)) fail(`home page about: ${home.about}`);
+  if (!/name and email address/.test(home.google) || !/only to identify your account/.test(home.google) || home.size < 16) fail(`home page Google line: ${JSON.stringify(home)}`);
   await page.click('#signin');
   await page.waitForURL('https://example.com/google', { timeout: 3000 }).catch(() => fail('Continue with Google did not go to Google'));
   if (started?.callbackURL !== '/?signin=done' || started?.errorCallbackURL !== '/?signin=failed') fail(`sign-in start: ${JSON.stringify(started)}`);
-  ok(`${label}: signed out, the root is only the sign-in page (invite-only, Continue with Google, the invite line); a refusal is explained`);
+  ok(`${label}: signed out, the root is the public home page (name and logo, what it is, invite-only, Continue with Google, the invite line, what Google sign-in is for, privacy and contact); a refusal is explained`);
 
   // launch session 6: a paused rider back from Google gets the paused page; its way out is another Google account,
   // and the address loses ?error= so a reload shows the sign-in page (Agustín's live check: no way out before)
@@ -2603,7 +2618,7 @@ async function signInPageRun(viewport, label) {
   await page.waitForURL('https://example.com/google', { timeout: 3000 }).catch(() => fail('Use another Google account did not go to Google'));
   if (started?.callbackURL !== '/?signin=done') fail(`paused page sign-in start: ${JSON.stringify(started)}`);
   await page.goto('https://rodillo.test/', { waitUntil: 'load' });
-  if (await page.textContent('h1') !== 'Rodillo is invite-only') fail('after the paused page, the root is not the sign-in page');
+  if (await page.textContent('#title') !== 'Rodillo is invite-only') fail('after the paused page, the root is not the sign-in page');
   ok(`${label}: the paused page has Use another Google account and a clean address`);
   await ctx.close();
 }

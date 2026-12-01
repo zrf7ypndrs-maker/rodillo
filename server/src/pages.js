@@ -5,12 +5,12 @@
 // admin gets the admin page. The words and the browser code are in public/admin.js and public/admin-view.js
 // (static, harmless without an admin session: every endpoint checks the role again).
 
-const HEAD = (/** @type {string} */ title) => `<!doctype html>
+const HEAD = (/** @type {string} */ title, { index = false, description = '' } = {}) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="robots" content="noindex">
+  ${index ? `<meta name="description" content="${description}">` : '<meta name="robots" content="noindex">'}
   <meta name="theme-color" content="#eceeeb" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#050606" media="(prefers-color-scheme: dark)">
   <title>${title}</title>
@@ -122,24 +122,46 @@ export function canonicalUrl(url, base) {
 
 const GOOGLE = '<svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21.6 12.23c0-.68-.06-1.36-.18-2.02H12v3.83h5.39a4.6 4.6 0 0 1-2 3.02v2.5h3.23c1.9-1.74 2.98-4.3 2.98-7.33Z"/><path fill="currentColor" opacity=".8" d="M12 22c2.7 0 4.96-.9 6.62-2.43l-3.23-2.5c-.9.6-2.04.95-3.39.95-2.6 0-4.8-1.76-5.6-4.12H3.08v2.58A10 10 0 0 0 12 22Z"/><path fill="currentColor" opacity=".6" d="M6.4 13.9a6 6 0 0 1 0-3.8V7.52H3.08a10 10 0 0 0 0 8.96L6.4 13.9Z"/><path fill="currentColor" opacity=".7" d="M12 5.98c1.47 0 2.79.5 3.83 1.5l2.86-2.86A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.92 5.52L6.4 10.1C7.2 7.74 9.4 5.98 12 5.98Z"/></svg>';
 
+/** The privacy page as Google's consent screen links it (brand verification wants the home page to link the same). */
+export const PRIVACY_URL = 'https://rodillo.app/privacy';
+export const CONTACT_EMAIL = 'agustin.lagoscharme@gmail.com';
+
 /**
- * The page at the root for anyone without a session (launch session 5: the whole app is behind sign-in). No app
- * screens, no demo: the logo, invite-only, Continue with Google, and a line for people with an invite link. The
- * words are filled in by /signin.js from /signin-view.js (they depend on ?signin= and ?error=); the defaults here
- * are the same words, so the page reads right before the script runs.
+ * The page at the root for anyone without a session: Rodillo's public home page (launch session 8). Google's brand
+ * verification refused a home page that was only a sign-in page, so it says what Rodillo is, that it's invite-only,
+ * what Google sign-in is used for, and links the privacy page and the contact. Still no app screens, no demo and no
+ * rider data (launch session 5: the whole app is behind sign-in). The sign-in card's words are filled in by
+ * /signin.js from /signin-view.js (they depend on ?signin= and ?error=); the defaults here are the same words, so the
+ * page reads right before the script runs. The name and the logo are the ones on Google's consent screen.
  */
 export function signInPage() {
-  return `${HEAD('Rodillo')}
+  return `${HEAD('Rodillo: indoor cycling in your browser', { index: true, description: 'Rodillo is an invite-only indoor cycling app that runs in the browser: it controls your smart trainer, runs structured workouts and training plans, and can work with your own AI coach.' })}
 <body data-page="app-signin">
-  <main class="narrow">
-    <div class="brand"><span class="logo"></span>rodillo</div>
-    <section class="card">
-      <h1 id="title">Rodillo is invite-only</h1>
+  <main class="landing">
+    <header class="hero-brand">
+      <img class="app-icon" src="/icons/icon-192.png" width="64" height="64" alt="Rodillo logo: a rolling pin">
+      <p class="name">Rodillo</p>
+    </header>
+    <h1 class="lede">Indoor cycling that runs in your browser.</h1>
+    <section class="about" aria-label="What Rodillo is">
+      <p>Rodillo is an indoor cycling app. It runs in a web browser and connects over Bluetooth to your smart trainer, heart rate strap and handlebar controllers for shifting. It runs structured workouts in ERG mode, where the trainer holds the power for you, or in slope mode, where it feels like riding a real grade.</p>
+      <p>Your workouts sit in a training plan on a calendar, and your rides, fitness and power curve stay in your account. A coach is optional: connect your own AI assistant, and it can read your rides and adjust your plan when you ask.</p>
+    </section>
+    <section class="card" aria-labelledby="title">
+      <h2 id="title">Rodillo is invite-only</h2>
       <p id="body">Sign in with the Google account you joined with.</p>
       <p class="error" id="signin-error" role="alert" hidden></p>
       <button class="primary" id="signin" type="button">${GOOGLE}<span>Continue with Google</span></button>
+      <p class="invite-line">Got an invite link? Open it to join.</p>
     </section>
-    <p class="foot">Got an invite link? Open it to join. <a href="/privacy">Privacy</a></p>
+    <section class="about" aria-labelledby="google-title">
+      <h2 id="google-title">What Google sign-in is for</h2>
+      <p>Rodillo asks Google only for your name and email address (Google sends your profile picture's link with them). They're used only to identify your account. Rodillo can't see your Gmail, contacts, files or anything else in your Google account.</p>
+    </section>
+    <footer class="foot">
+      <a href="${PRIVACY_URL}">Privacy policy</a>
+      <span>Contact: <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a></span>
+    </footer>
   </main>
   <script type="module" src="/signin.js"></script>
 </body>

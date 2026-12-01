@@ -100,3 +100,24 @@ button.ghost-wide { width: 100%; gap: 10px; padding: 14px 22px; font-size: 16px;
 .g { width: 18px; height: 18px; flex: none; }
 .foot { margin: 18px 6px 0; font-size: 14px; color: var(--muted); }
 .foot a, .card a { color: var(--ink); text-underline-offset: 3px; }
+/* Rodillo's public home page: the root signed out (launch session 8, src/pages.js signInPage). What it is, the sign-in
+   card, what Google sign-in is for, privacy and contact. Phone first; wider screens keep one readable column. */
+main.landing { max-width: 560px; padding-top: 7vh; }
+.hero-brand { display: flex; align-items: center; gap: 14px; margin: 0 4px 22px; }
+.app-icon { width: 64px; height: 64px; border-radius: 15px; flex: none; display: block; }
+.hero-brand .name { margin: 0; font-size: 34px; font-weight: 850; font-stretch: 112%; letter-spacing: -0.035em; line-height: 1; color: var(--ink); }
+.lede { font-size: 30px; font-weight: 820; font-stretch: 100%; letter-spacing: -0.025em; line-height: 1.12; margin: 0 4px 18px; }
+.about { margin: 0 4px 26px; }
+.about h2 { font-size: 19px; margin: 0 0 10px; }
+.about p { font-size: 17px; line-height: 1.5; color: var(--muted); margin: 0 0 14px; }
+.about p:last-child { margin-bottom: 0; }
+.landing .card { margin-bottom: 26px; }
+.landing .card h2 { font-size: 22px; font-stretch: 112%; margin: 0 0 10px; }
+.landing .card p#body { margin-bottom: 18px; }
+.invite-line { font-size: 15px; margin: 14px 2px 0; }
+.landing .foot { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0 4px; font-size: 15px; }
+@media (min-width: 700px) {
+  .lede { font-size: 38px; }
+  .landing .card { padding: 26px 24px 22px; }
+}
+.app-icon { box-shadow: 0 0 0 1px var(--rule); }

@@ -129,20 +129,23 @@ jobs:
           done
           echo "::error::rodillo.app/api/health did not answer"; exit 1
       - name: Check this build is live and the root is locked
-        # Since launch session 5 the root serves the app only with a session: signed out (this check) it must be the
-        # sign-in page with none of the app. The build's stamp is checked on the app's JS, which stays static.
+        # Since launch session 5 the root serves the app only with a session. Signed out (this check) it is Rodillo's
+        # public home page (launch session 8, for Google's brand verification): what Rodillo is, Continue with Google,
+        # the privacy link and the contact, and none of the app. The build's stamp is checked on the app's JS.
         run: |
           site=https://rodillo.app
           for i in 1 2 3 4 5 6; do
             page=$(curl -fsS -H 'cache-control: no-cache' "$site/" || true)
             js=$(curl -fsS -H 'cache-control: no-cache' "$site/js/app.js" || true)
-            if echo "$page" | grep -q "Rodillo is invite-only" && ! echo "$page" | grep -q "js/app.js" \
+            if echo "$page" | grep -q "Rodillo is invite-only" && echo "$page" | grep -q "indoor cycling app" \
+              && echo "$page" | grep -q 'href="https://rodillo.app/privacy"' && echo "$page" | grep -q "mailto:" \
+              && ! echo "$page" | grep -q "js/app.js" && curl -fsS -o /dev/null "$site/icons/icon-192.png" \
               && echo "$js" | grep -q "ui.js?v=$STAMP" && curl -fsS -o /dev/null "$site/privacy"; then
-              echo "App live, build $STAMP, root locked"; exit 0
+              echo "App live, build $STAMP, root is the public home page"; exit 0
             fi
             sleep 10
           done
-          echo "::error::Build $STAMP is not live, or the root is not the sign-in page signed out"; exit 1
+          echo "::error::Build $STAMP is not live, or the root is not the public home page signed out"; exit 1
       - name: Check workers.dev sends visitors to rodillo.app
         run: |
           for i in 1 2 3 4 5 6; do
