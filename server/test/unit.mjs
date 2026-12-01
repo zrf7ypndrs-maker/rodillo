@@ -500,6 +500,11 @@ test('set_days: input checks, the change applied, and what it replaced puts the 
   assert.deepEqual(plan.days['2026-12-02'], 'z2-60', 'the input plan is not changed');
   const back = applyDays(r.plan, r.replaced).plan;
   assert.deepEqual(back, plan);
+  // a decision (plan.daily) on a plan that had none: the undo leaves no empty daily behind
+  const d = applyDays(plan, [{ date: '2026-12-02', workout: 'rest', decision: { action: 'rest', reason: ' Form heavy. ' } }]);
+  assert.deepEqual(d.plan.daily, { '2026-12-02': { action: 'rest', reason: 'Form heavy.' } });
+  assert.deepEqual(applyDays(d.plan, d.replaced).plan, plan);
+  assert.match(checkDays([{ date: '2026-12-02', workout: 'rest', decision: { action: 'maybe', reason: 'x' } }], today), /decision/);
 });
 
 test('OAuth pure checks: redirect URIs (loopback any port), resource indicator, registration, client metadata documents', async () => {

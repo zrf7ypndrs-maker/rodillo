@@ -70,7 +70,7 @@ export const TOOLS = [
     name: 'set_days', title: 'Change plan days', annotations: { title: 'Change plan days', ...W, idempotentHint: true },
     description: 'Writes plan days. Ask the rider before calling it, and log the change with log_change. Each day: workout = a workout id '
       + 'from list_workouts, "rest" or "strength", or null to clear the day; note = a short coach note (null removes it, left out keeps it); '
-      + 'optional = true or false (left out keeps it). The whole plan is checked (unknown ids, rides over the rider\'s maxMinutes cap); on a problem '
+      + 'optional = true or false (left out keeps it); decision = { action, reason }, the coach\'s call shown on Today (left out keeps it). The whole plan is checked (unknown ids, rides over the rider\'s maxMinutes cap); on a problem '
       + 'nothing is written and the reason comes back. The answer lists what each day held before: send those days back to undo.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['days'],
@@ -79,7 +79,10 @@ export const TOOLS = [
           type: 'array', minItems: 1, maxItems: 62,
           items: {
             type: 'object', additionalProperties: false, required: ['date', 'workout'],
-            properties: { date: DATE, workout: { type: ['string', 'null'] }, note: { type: ['string', 'null'] }, optional: { type: 'boolean' } },
+            properties: {
+              date: DATE, workout: { type: ['string', 'null'] }, note: { type: ['string', 'null'] }, optional: { type: 'boolean' },
+              decision: { type: ['object', 'null'], properties: { action: { type: 'string', enum: ['kept', 'scaled', 'swapped', 'moved', 'rest'] }, reason: { type: 'string' } }, description: "the daily coach's call for this day, shown on Today; null removes it" },
+            },
           },
         },
       },

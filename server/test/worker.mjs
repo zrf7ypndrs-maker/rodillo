@@ -1787,19 +1787,21 @@ test('tools: set_days writes, runs the plan check (unknown id, over maxMinutes, 
   assert.deepEqual(await planOf(a), before, 'refused writes change nothing');
   // a real change: move today's VO2 to tomorrow, rest today, drop today's note, a new optional day
   const w1 = await tool(a.token, 'set_days', { days: [
-    { date: a.day(0), workout: 'rest', note: null }, { date: a.day(1), workout: 'vo2-4x4-108', note: 'Moved from yesterday.' },
+    { date: a.day(0), workout: 'rest', note: null, decision: { action: 'moved', reason: 'Legs heavy: VO2 to tomorrow.' } }, { date: a.day(1), workout: 'vo2-4x4-108', note: 'Moved from yesterday.' },
     { date: a.day(4), workout: 'coach-z2-50', optional: true }, { date: a.day(3), workout: null },
   ] });
   assert.equal(w1.isError, false, w1.text);
   assert.deepEqual(w1.json.replaced, [
-    { date: a.day(0), workout: 'vo2-4x4-108', note: 'Hold the last rep.', optional: false },
-    { date: a.day(1), workout: 'rest', note: null, optional: false },
-    { date: a.day(4), workout: null, note: null, optional: false },
-    { date: a.day(3), workout: 'strength', note: null, optional: false },
+    { date: a.day(0), workout: 'vo2-4x4-108', note: 'Hold the last rep.', optional: false, decision: { action: 'kept', reason: 'Form is fine.' } },
+    { date: a.day(1), workout: 'rest', note: null, optional: false, decision: null },
+    { date: a.day(4), workout: null, note: null, optional: false, decision: null },
+    { date: a.day(3), workout: 'strength', note: null, optional: false, decision: null },
   ]);
   const mid = (await planOf(a)).doc;
   assert.deepEqual([mid.days[a.day(0)], mid.days[a.day(1)], mid.days[a.day(4)], mid.days[a.day(3)]], ['rest', 'vo2-4x4-108', 'coach-z2-50', undefined]);
   assert.ok(mid.optional.includes(a.day(4)));
+  assert.deepEqual(mid.daily[a.day(0)], { action: 'moved', reason: 'Legs heavy: VO2 to tomorrow.' }, 'the coach decision Today shows');
+  assert.equal((await tool(a.token, 'set_days', { days: [{ date: a.day(0), workout: 'rest', decision: { action: 'maybe', reason: 'x' } }] })).isError, true);
   assert.deepEqual(mid.settings, before.doc.settings, 'the app\'s keys are kept');
   // undo: the replaced days, sent back
   assert.equal((await tool(a.token, 'set_days', { days: w1.json.replaced })).isError, false);

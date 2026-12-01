@@ -5,7 +5,7 @@
 // writes go through the one plan check (js/plancheck.js checkPlan), never a copy of its rules.
 import { loadSeries, loadNow, formLabel, tssByZone, zoneTotals, powerCurve, ftpEstimate } from '../../js/stats.js';
 import { flatten, totalDuration, estimateTSS } from '../../js/engine/workout.js';
-import { checkPlan, isHard, NOT_RIDES } from '../../js/plancheck.js';
+import { checkPlan, isHard, NOT_RIDES, DAILY_ACTIONS } from '../../js/plancheck.js';
 import { ZONES } from '../../js/zones.js';
 
 /** @typedef {import('../../js/types.js').Workout} Workout */
@@ -318,11 +318,13 @@ export function planRange({ plan, rides, lib, from, to }) {
  * @property {string | null} workout a workout id, 'rest', 'strength', or null to clear the day
  * @property {string | null} [note] a coach note; null clears it; left out keeps it
  * @property {boolean} [optional] left out keeps it
+ * @property {{ action: string, reason: string } | null} [decision] the daily coach's call for the day (plan.daily, shown on
+ *   Today): action kept / scaled / swapped / moved / rest and a short reason; null removes it; left out keeps it
  */
 
 /** What a day holds now, in set_days' own shape (so it can be sent back to undo). @param {Plan} p @param {string} k */
 export function dayNow(p, k) {
-  return { date: k, workout: p.days?.[k] ?? null, note: p.notes?.[k] ?? null, optional: (p.optional || []).includes(k) };
+  return { date: k, workout: p.days?.[k] ?? null, note: p.notes?.[k] ?? null, optional: (p.optional || []).includes(k), decision: p.daily?.[k] ?? null };
 }
 
 /**
@@ -342,6 +344,7 @@ export function checkDays(days, today) {
     if (d.workout !== null && (typeof d.workout !== 'string' || !d.workout || d.workout.length > 80)) return `${d.date}: workout is a workout id, "rest", "strength", or null to clear the day`;
     if (d.note !== undefined && d.note !== null && (typeof d.note !== 'string' || d.note.length > 500)) return `${d.date}: note is text up to 500 characters, or null to remove it`;
     if (d.optional !== undefined && typeof d.optional !== 'boolean') return `${d.date}: optional is true or false`;
+    if (d.decision != null && (typeof d.decision !== 'object' || !DAILY_ACTIONS.includes(d.decision.action) || typeof d.decision.reason !== 'string' || !d.decision.reason.trim() || d.decision.reason.length > 300)) return `${d.date}: decision is { action: ${DAILY_ACTIONS.join(' | ')}, reason: up to 300 characters }, or null to remove it`;
   }
   return null;
 }
@@ -357,16 +360,18 @@ export function applyDays(plan, days) {
   p.days ||= {};
   for (const d of days) {
     if (d.workout === null) delete p.days[d.date]; else p.days[d.date] = d.workout;
-    if (d.note !== undefined) {
-      p.notes ||= {};
-      if (d.note === null || d.note === '') delete p.notes[d.date]; else p.notes[d.date] = d.note;
-    }
-    if (d.optional !== undefined) {
+    // a container the plan didn't have is made only to add to it, so an undo leaves the plan exactly as it was
+    if (d.note === null || d.note === '') { if (p.notes) delete p.notes[d.date]; } else if (d.note !== undefined) (p.notes ||= {})[d.date] = d.note;
+    if (d.decision === null) { if (p.daily) delete p.daily[d.date]; } else if (d.decision !== undefined) (p.daily ||= {})[d.date] = { action: d.decision.action, reason: d.decision.reason.trim() };
+    if (d.optional === true || (d.optional === false && p.optional)) {
       const set = new Set(p.optional || []);
       if (d.optional) set.add(d.date); else set.delete(d.date);
       p.optional = [...set].sort();
     }
   }
+  // a container a removal leaves empty goes too, so undoing an addition leaves no empty notes / daily / optional behind
+  for (const k of /** @type {const} */ (['notes', 'daily'])) if (p[k] && !Object.keys(p[k]).length && !(plan && k in plan && !Object.keys(plan[k] || {}).length)) delete p[k];
+  if (p.optional && !p.optional.length && !(plan?.optional && !plan.optional.length)) delete p.optional;
   return { plan: p, replaced };
 }
 
