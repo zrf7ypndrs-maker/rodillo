@@ -1788,15 +1788,15 @@ test('tools: set_days writes, runs the plan check (unknown id, over maxMinutes, 
   assert.deepEqual(await planOf(a), before, 'refused writes change nothing');
   // a real change: move today's VO2 to tomorrow, rest today, drop today's note, a new optional day
   const w1 = await tool(a.token, 'set_days', { days: [
-    { date: a.day(0), workout: 'rest', note: null, decision: { action: 'moved', reason: 'Legs heavy: VO2 to tomorrow.' } }, { date: a.day(1), workout: 'vo2-4x4-108', note: 'Moved from yesterday.' },
-    { date: a.day(4), workout: 'coach-z2-50', optional: true }, { date: a.day(3), workout: null },
+    { date: a.day(0), workout: 'rest', note: null, replace: true, decision: { action: 'moved', reason: 'Legs heavy: VO2 to tomorrow.' } }, { date: a.day(1), workout: 'vo2-4x4-108', note: 'Moved from yesterday.', replace: true },
+    { date: a.day(4), workout: 'coach-z2-50', optional: true }, { date: a.day(3), workout: null, replace: true },
   ] });
   assert.equal(w1.isError, false, w1.text);
   assert.deepEqual(w1.json.replaced, [
-    { date: a.day(0), workout: 'vo2-4x4-108', note: 'Hold the last rep.', optional: false, decision: { action: 'kept', reason: 'Form is fine.' } },
-    { date: a.day(1), workout: 'rest', note: null, optional: false, decision: null },
-    { date: a.day(4), workout: null, note: null, optional: false, decision: null },
-    { date: a.day(3), workout: 'strength', note: null, optional: false, decision: null },
+    { date: a.day(0), workout: 'vo2-4x4-108', note: 'Hold the last rep.', optional: false, decision: { action: 'kept', reason: 'Form is fine.' }, replace: true },
+    { date: a.day(1), workout: 'rest', note: null, optional: false, decision: null, replace: true },
+    { date: a.day(4), workout: null, note: null, optional: false, decision: null, replace: true },
+    { date: a.day(3), workout: 'strength', note: null, optional: false, decision: null, replace: true },
   ]);
   const mid = (await planOf(a)).doc;
   assert.deepEqual([mid.days[a.day(0)], mid.days[a.day(1)], mid.days[a.day(4)], mid.days[a.day(3)]], ['rest', 'vo2-4x4-108', 'coach-z2-50', undefined]);
@@ -1809,6 +1809,51 @@ test('tools: set_days writes, runs the plan check (unknown id, over maxMinutes, 
   const after = (await planOf(a)).doc;
   assert.deepEqual({ days: after.days, notes: after.notes, optional: after.optional }, { days: before.doc.days, notes: before.doc.notes, optional: before.doc.optional });
   assert.deepEqual(after, { ...before.doc }, 'the plan is exactly as before');
+});
+
+test('tools: several sessions a day: an easy spin added to the strength day, a hard ride over it refused without replace: true, both shown, undo restores the day exactly', async () => {
+  const a = await coachedRider();
+  const before = await planOf(a);
+  const k = a.day(3); // the strength day
+  // add an easy spin alongside the strength: no replace needed
+  const add = await tool(a.token, 'set_days', { days: [{ date: k, add: 'z2-45', note: 'Easy spin after the gym.' }] });
+  assert.equal(add.isError, false, add.text);
+  assert.deepEqual(add.json.replaced, [{ date: k, workout: 'strength', note: null, optional: false, decision: null, replace: true }]);
+  assert.deepEqual((await planOf(a)).doc.days[k], ['strength', 'z2-45'], 'stored as a list, strength first');
+  const gp = (await tool(a.token, 'get_plan', { from: k, to: k })).json.days[0];
+  assert.equal(gp.plan[0], 'strength');
+  assert.deepEqual([gp.plan[1].id, gp.plan[1].minutes, gp.plan[1].hard], ['z2-45', 45, false]);
+  assert.equal(gp.note, 'Easy spin after the gym.');
+  const brief = (await tool(a.token, 'get_briefing')).json;
+  assert.deepEqual(brief.todayAndNext7.find((d) => d.date === k).plan.map((x) => x.id || x), ['strength', 'z2-45']);
+  assert.equal(brief.todayAndNext7.find((d) => d.date === a.day(2)).plan.id, 'z2-60', 'a one-entry day reads as before');
+  // a hard ride onto that day: refused without the rider's yes, nothing written
+  const hard = await tool(a.token, 'set_days', { days: [{ date: k, workout: 'vo2-4x4-108' }] });
+  assert.equal(hard.isError, true);
+  assert.match(hard.text, new RegExp(`Nothing was written: ${k} has strength \\+ z2-45: this would replace strength and z2-45\\. Ask the rider first, then send replace: true`));
+  assert.deepEqual((await planOf(a)).doc.days[k], ['strength', 'z2-45']);
+  // the day rules come back in checkPlan's words
+  for (const [entry, why] of [['strength', /"strength" twice, at most once a day/], ['z2-90', /z2-90 is 90 min, over the 60-min cap/], ['rest', /"rest" can't share a day/]]) {
+    const r = await tool(a.token, 'set_days', { days: [{ date: k, add: entry }] });
+    assert.equal(r.isError, true, entry);
+    assert.match(r.text, why);
+  }
+  assert.match((await tool(a.token, 'set_days', { days: [{ date: k, workouts: ['z2-45', 'z2-45', 'strength', 'z2-45'] }] })).text, /workouts is the day's whole list, 1 to 3 entries/);
+  // with the rider's yes: replaced, and what it replaced is the list
+  const yes = await tool(a.token, 'set_days', { days: [{ date: k, workout: 'vo2-4x4-108', replace: true }] });
+  assert.equal(yes.isError, false, yes.text);
+  assert.deepEqual(yes.json.replaced, [{ date: k, workouts: ['strength', 'z2-45'], note: 'Easy spin after the gym.', optional: false, decision: null, replace: true }]);
+  assert.equal((await planOf(a)).doc.days[k], 'vo2-4x4-108');
+  // remove one entry of a list
+  await tool(a.token, 'set_days', { days: yes.json.replaced });
+  assert.match((await tool(a.token, 'set_days', { days: [{ date: k, remove: 'z2-45' }] })).text, /this would replace z2-45/);
+  const rm = await tool(a.token, 'set_days', { days: [{ date: k, remove: 'z2-45', replace: true }] });
+  assert.equal((await planOf(a)).doc.days[k], 'strength');
+  assert.equal((await tool(a.token, 'set_days', { days: rm.json.replaced })).isError, false);
+  // undo, newest first: back to the list, then back to strength alone; the plan is exactly as it was
+  assert.deepEqual((await planOf(a)).doc.days[k], ['strength', 'z2-45']);
+  assert.equal((await tool(a.token, 'set_days', { days: add.json.replaced })).isError, false);
+  assert.deepEqual((await planOf(a)).doc, before.doc, 'the plan is exactly as before');
 });
 
 test('tools: a write racing an app write keeps both; set_ftp and add_workout return what they replaced; log_change appends', async () => {

@@ -12,6 +12,7 @@ import {
   briefing, trainingLoad, planRange, buildLibrary, workoutInfo, rideLine, realRides, riderTz, dayIn, addDays, isDay,
   checkDays, applyDays, newProblems, checkWorkout, cleanWorkout, appendLog, ftpOf, COACH_PREFIX,
 } from './coach.js';
+import { dayHas, MAX_ENTRIES } from '../../js/planday.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 /** @typedef {import('../../js/types.js').Workout} Workout */
@@ -63,24 +64,34 @@ export const TOOLS = [
   },
   {
     name: 'get_plan', title: 'Plan', annotations: { title: 'Plan', ...R },
-    description: 'The plan for a date range (at most 62 days): each day\'s workout (or rest / strength), minutes, TSS, note, optional flag, coach decision and what was ridden.',
+    description: 'The plan for a date range (at most 62 days): each day\'s workout (or rest / strength), minutes, TSS, note, optional flag, coach decision and what was ridden. '
+      + 'A day with several sessions (a ride plus strength, a double day) has a list of them in order.',
     inputSchema: { type: 'object', properties: { from: { ...DATE, description: 'first day, default today' }, to: { ...DATE, description: 'last day, default 13 days after from' } }, additionalProperties: false },
   },
   {
-    name: 'set_days', title: 'Change plan days', annotations: { title: 'Change plan days', ...W, idempotentHint: true },
-    description: 'Writes plan days. Ask the rider before calling it, and log the change with log_change. Each day: workout = a workout id '
-      + 'from list_workouts, "rest" or "strength", or null to clear the day; note = a short coach note (null removes it, left out keeps it); '
-      + 'optional = true or false (left out keeps it); decision = { action, reason }, the coach\'s call shown on Today (left out keeps it). The whole plan is checked (unknown ids, rides over the rider\'s maxMinutes cap); on a problem '
-      + 'nothing is written and the reason comes back. The answer lists what each day held before: send those days back to undo.',
+    name: 'set_days', title: 'Change plan days', annotations: { title: 'Change plan days', ...W },
+    description: 'Writes plan days. Ask the rider before calling it, and log the change with log_change. A day holds 1 to 3 sessions '
+      + '("rest" alone, "strength" at most once). Per day, one of: add = an entry to add to what the day has (an easy ride next to strength); '
+      + 'remove = an entry to take off; workouts = the day\'s whole list; workout = the day\'s one entry (a workout id from list_workouts, "rest" '
+      + 'or "strength"), or null to clear the day. Replacing or removing an entry the day has needs replace: true, only after the rider said yes; '
+      + 'without it nothing is written and the answer says what the day holds. Also per day: note (null removes it), optional, decision = { action, reason }, '
+      + 'the coach\'s call shown on Today (left out keeps each). The whole plan is checked (unknown ids, a ride over the rider\'s maxMinutes cap, the day rules); '
+      + 'on a problem nothing is written and the reason comes back. The answer lists what each day held before: send those days back to undo.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['days'],
       properties: {
         days: {
           type: 'array', minItems: 1, maxItems: 62,
           items: {
-            type: 'object', additionalProperties: false, required: ['date', 'workout'],
+            type: 'object', additionalProperties: false, required: ['date'],
             properties: {
-              date: DATE, workout: { type: ['string', 'null'] }, note: { type: ['string', 'null'] }, optional: { type: 'boolean' },
+              date: DATE,
+              add: { type: 'string', description: 'an entry to add to the day (keeps what it has)' },
+              remove: { type: 'string', description: 'an entry to take off the day (needs replace: true)' },
+              workouts: { type: 'array', minItems: 1, maxItems: MAX_ENTRIES, items: { type: 'string' }, description: 'the day\'s whole list, in order' },
+              workout: { type: ['string', 'null'], description: 'the day\'s one entry, or null to clear the day' },
+              replace: { type: 'boolean', description: 'true when the change replaces or removes an entry the day has; ask the rider first' },
+              note: { type: ['string', 'null'] }, optional: { type: 'boolean' },
               decision: { type: ['object', 'null'], properties: { action: { type: 'string', enum: ['kept', 'scaled', 'swapped', 'moved', 'rest'] }, reason: { type: 'string' } }, description: "the daily coach's call for this day, shown on Today; null removes it" },
             },
           },
@@ -280,13 +291,17 @@ async function setDays(env, uid, args, now) {
   if (why) return fail(why);
   const r = await update(env, uid, 'plan', now, (plan) => {
     const before = plan || emptyPlan();
-    const { plan: after, replaced } = applyDays(before, args.days);
+    const a = applyDays(before, args.days);
+    if ('error' in a) return { error: a.error };
+    const { plan: after, replaced } = a;
     const probs = newProblems(plan, after, lib, d.coach);
     if (probs.length) return { error: `Plan check failed, nothing was written: ${probs.join('; ')}. list_workouts gives the ids; maxMinutes is ${before.maxMinutes ?? 'not set'}.` };
     return { doc: after, result: replaced };
   });
   if ('error' in r) return fail(r.error);
-  return out({ ok: true, written: args.days.length, replaced: r.result, undo: 'set_days with "replaced" as days puts them back exactly', next: 'log the change with log_change' });
+  return out({
+    ok: true, written: args.days.length, replaced: r.result, undo: 'set_days with "replaced" as days puts them back exactly', next: 'log the change with log_change',
+  });
 }
 
 /** add_workout (or remove a coach workout). @param {Env} env @param {string} uid @param {Record<string, any>} args @param {number} now */
@@ -297,7 +312,7 @@ async function addWorkout(env, uid, args, now) {
     const id = args.id ?? args.workout?.id;
     if (typeof id !== 'string' || !id.startsWith(COACH_PREFIX) || lib.get(id)?.source !== 'coach') return fail(`${id} is not a coach workout`);
     const today = dayIn(now, riderTz(d.plan).tz);
-    const used = Object.entries(d.plan?.days || {}).filter(([k, v]) => v === id && k >= today).map(([k]) => k);
+    const used = Object.entries(d.plan?.days || {}).filter(([k, v]) => dayHas(v, id) && k >= today).map(([k]) => k);
     if (used.length) return fail(`${id} is planned on ${used.join(', ')}: change those days first`);
     const r = await update(env, uid, 'workouts', now, (doc) => {
       const list = (doc?.workouts || []).filter((w) => w.id !== id);

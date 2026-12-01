@@ -6,6 +6,7 @@
 import { loadSeries, loadNow, formLabel, tssByZone, zoneTotals, powerCurve, ftpEstimate } from '../../js/stats.js';
 import { flatten, totalDuration, estimateTSS } from '../../js/engine/workout.js';
 import { checkPlan, isHard, NOT_RIDES, DAILY_ACTIONS } from '../../js/plancheck.js';
+import { dayEntries, setDay, lostEntries, matchDay, doneCounts, MAX_ENTRIES } from '../../js/planday.js';
 import { ZONES } from '../../js/zones.js';
 
 /** @typedef {import('../../js/types.js').Workout} Workout */
@@ -110,19 +111,20 @@ export function loadToday(rides, today) {
 /**
  * Planned rides done as planned over the last `days` days (the Training tab's "Plan done", js/today.js planDone): a
  * planned workout counts as done when a ride that day used that workout id; optional days don't count; today counts
- * only once ridden.
+ * only once ridden. A day with several rides counts each one.
  * @param {Plan | null} plan @param {RideSummary[]} rides @param {string} today @param {Library} lib
  */
 export function planDone(plan, rides, today, lib, days = 28) {
   let done = 0, planned = 0;
   const optional = new Set(plan?.optional || []);
   for (let i = days - 1; i >= 0; i--) {
-    const k = addDays(today, -i), v = plan?.days?.[k];
-    if (!v || NOT_RIDES.includes(v) || !lib.has(v) || optional.has(k)) continue;
-    const ok = rides.some((r) => r.id.slice(0, 10) === k && r.workoutId === v);
-    if (k === today && !ok) continue;
-    planned++;
-    if (ok) done++;
+    const k = addDays(today, -i);
+    if (optional.has(k)) continue;
+    // every planned ride of the day once (launch session 9: a day can hold several), js/planday.js like the app
+    const m = matchDay(plan?.days?.[k], rides.filter((r) => r.id.slice(0, 10) === k), (id) => lib.has(id));
+    const c = doneCounts(m.matches, k === today);
+    planned += c.planned;
+    done += c.done;
   }
   return { done, planned, days };
 }
@@ -190,12 +192,16 @@ export function notesDigest(notes) {
  * @param {Plan | null} plan @param {string} k @param {Library} lib @param {RideSummary[]} rides @param {number} ftp
  */
 export function dayView(plan, k, lib, rides, ftp) {
-  const v = plan?.days?.[k] ?? null;
-  const e = v && lib.get(v);
+  const entries = dayEntries(plan?.days?.[k]);
+  const show = (v) => {
+    const e = lib.get(v);
+    return NOT_RIDES.includes(v) ? v : e ? { id: v, name: e.w.name, minutes: Math.round(totalDuration(e.w) / 60), tss: estimateTSS(e.w), hard: isHard(e.w, ftp) } : { id: v, unknown: true };
+  };
   const ridden = rides.filter((r) => r.id.slice(0, 10) === k).map((r) => r.workoutId || r.name);
   return {
     date: k, weekday: weekday(k),
-    plan: !v ? null : NOT_RIDES.includes(v) ? v : e ? { id: v, name: e.w.name, minutes: Math.round(totalDuration(e.w) / 60), tss: estimateTSS(e.w), hard: isHard(e.w, ftp) } : { id: v, unknown: true },
+    // one entry as it always was; a day with several sessions (launch session 9) is a list of them, in order
+    plan: !entries.length ? null : entries.length === 1 ? show(entries[0]) : entries.map(show),
     ...(plan?.notes?.[k] ? { note: plan.notes[k] } : {}),
     ...((plan?.optional || []).includes(k) ? { optional: true } : {}),
     ...(plan?.daily?.[k] ? { coachDecision: plan.daily[k] } : {}),
@@ -315,33 +321,56 @@ export function planRange({ plan, rides, lib, from, to }) {
 /**
  * @typedef {object} DayChange One day of set_days.
  * @property {string} date
- * @property {string | null} workout a workout id, 'rest', 'strength', or null to clear the day
+ * @property {string | null} [workout] the day's one entry: a workout id, 'rest', 'strength', or null to clear the day
+ * @property {string[]} [workouts] the day's whole list (1 to 3 entries)
+ * @property {string} [add] an entry to add to what the day has
+ * @property {string} [remove] an entry to take off the day
+ * @property {boolean} [replace] true when the change replaces or removes an entry the day had (asked the rider)
  * @property {string | null} [note] a coach note; null clears it; left out keeps it
  * @property {boolean} [optional] left out keeps it
  * @property {{ action: string, reason: string } | null} [decision] the daily coach's call for the day (plan.daily, shown on
  *   Today): action kept / scaled / swapped / moved / rest and a short reason; null removes it; left out keeps it
  */
 
-/** What a day holds now, in set_days' own shape (so it can be sent back to undo). @param {Plan} p @param {string} k */
+/**
+ * What a day holds now, in set_days' own shape, so sending it back restores the day exactly: `workout` for one entry
+ * or none, `workouts` for a list, and replace: true (an undo takes back what the change added).
+ * @param {Plan} p @param {string} k
+ */
 export function dayNow(p, k) {
-  return { date: k, workout: p.days?.[k] ?? null, note: p.notes?.[k] ?? null, optional: (p.optional || []).includes(k), decision: p.daily?.[k] ?? null };
+  const e = dayEntries(p.days?.[k]);
+  return {
+    date: k, ...(e.length > 1 ? { workouts: e } : { workout: e[0] ?? null }), note: p.notes?.[k] ?? null, optional: (p.optional || []).includes(k),
+    decision: p.daily?.[k] ?? null, replace: true,
+  };
 }
+
+/** The four ways set_days changes a day's entries; at most one per day. */
+const ENTRY_MODES = /** @type {const} */ (['workout', 'workouts', 'add', 'remove']);
+/** @param {unknown} x */
+const entryId = (x) => typeof x === 'string' && x !== '' && x.length <= 80;
 
 /**
  * Why set_days' input can't be used, or null. Dates within 60 days back and 400 ahead of today.
  * @param {unknown} days @param {string} today
  */
 export function checkDays(days, today) {
-  if (!Array.isArray(days) || !days.length) return 'days: a list of { date, workout } (1 to 62 days)';
+  if (!Array.isArray(days) || !days.length) return 'days: a list of { date, workout | workouts | add | remove } (1 to 62 days)';
   if (days.length > 62) return 'days: at most 62 days in one call';
   const seen = new Set();
   for (const d of days) {
-    if (!d || typeof d !== 'object') return 'each day is { date, workout, note?, optional? }';
+    if (!d || typeof d !== 'object') return 'each day is { date, workout | workouts | add | remove, replace?, note?, optional?, decision? }';
     if (!isDay(d.date)) return `bad date "${d.date}": use YYYY-MM-DD, a real calendar day`;
     if (d.date < addDays(today, -60) || d.date > addDays(today, 400)) return `date ${d.date} is out of range: today is ${today}; use dates from 60 days back to 400 ahead`;
     if (seen.has(d.date)) return `date ${d.date} appears twice`;
     seen.add(d.date);
-    if (d.workout !== null && (typeof d.workout !== 'string' || !d.workout || d.workout.length > 80)) return `${d.date}: workout is a workout id, "rest", "strength", or null to clear the day`;
+    const modes = ENTRY_MODES.filter((m) => d[m] !== undefined);
+    if (modes.length > 1) return `${d.date}: use one of workout, workouts, add or remove per day (got ${modes.join(' and ')})`;
+    if (d.workout !== undefined && d.workout !== null && !entryId(d.workout)) return `${d.date}: workout is a workout id, "rest", "strength", or null to clear the day`;
+    if (d.workouts !== undefined && (!Array.isArray(d.workouts) || !d.workouts.length || d.workouts.length > MAX_ENTRIES || !d.workouts.every(entryId))) return `${d.date}: workouts is the day's whole list, 1 to ${MAX_ENTRIES} entries (workout ids, "rest", "strength")`;
+    if (d.add !== undefined && !entryId(d.add)) return `${d.date}: add is one workout id or "strength" to add to the day`;
+    if (d.remove !== undefined && !entryId(d.remove)) return `${d.date}: remove is the entry to take off the day`;
+    if (d.replace !== undefined && typeof d.replace !== 'boolean') return `${d.date}: replace is true or false`;
     if (d.note !== undefined && d.note !== null && (typeof d.note !== 'string' || d.note.length > 500)) return `${d.date}: note is text up to 500 characters, or null to remove it`;
     if (d.optional !== undefined && typeof d.optional !== 'boolean') return `${d.date}: optional is true or false`;
     if (d.decision != null && (typeof d.decision !== 'object' || !DAILY_ACTIONS.includes(d.decision.action) || typeof d.decision.reason !== 'string' || !d.decision.reason.trim() || d.decision.reason.length > 300)) return `${d.date}: decision is { action: ${DAILY_ACTIONS.join(' | ')}, reason: up to 300 characters }, or null to remove it`;
@@ -350,16 +379,43 @@ export function checkDays(days, today) {
 }
 
 /**
- * Applies set_days to a copy of the plan. Returns the new plan and what each day held before.
+ * A day's entries after one set_days change, or why it can't be made. Adding to a rest day replaces the rest (a rest
+ * day holds nothing else). @param {string[]} before @param {DayChange} d @returns {string[] | string}
+ */
+export function entriesAfter(before, d) {
+  if (d.workout !== undefined) return d.workout === null ? [] : [d.workout];
+  if (d.workouts !== undefined) return [...d.workouts];
+  if (d.add !== undefined) return before.length === 1 && before[0] === 'rest' ? [d.add] : [...before, d.add];
+  if (d.remove !== undefined) {
+    const i = before.indexOf(d.remove);
+    if (i < 0) return `${d.date}: "${d.remove}" isn't planned that day (it has ${before.join(' + ') || 'nothing'})`;
+    return before.filter((_, j) => j !== i);
+  }
+  return before;
+}
+
+/**
+ * Applies set_days to a copy of the plan. Returns the new plan and what each day held before, or `error` (nothing
+ * applied) when a change would replace or remove a session without replace: true, or names one the day doesn't have.
  * @param {Plan} plan @param {DayChange[]} days
+ * @returns {{ plan: Plan, replaced: ReturnType<typeof dayNow>[] } | { error: string }}
  */
 export function applyDays(plan, days) {
   /** @type {Plan} */
   const p = structuredClone(plan || {});
   const replaced = days.map((d) => dayNow(p, d.date));
   p.days ||= {};
+  const refused = [];
   for (const d of days) {
-    if (d.workout === null) delete p.days[d.date]; else p.days[d.date] = d.workout;
+    const before = dayEntries(p.days[d.date]);
+    const after = entriesAfter(before, d);
+    if (typeof after === 'string') { refused.push(after); continue; }
+    const lost = lostEntries(before, after);
+    if (lost.length && d.replace !== true) {
+      refused.push(`${d.date} has ${before.join(' + ')}: this would ${after.length ? 'replace' : 'remove'} ${lost.join(' and ')}. Ask the rider first, then send replace: true (or use add to keep what's there)`);
+      continue;
+    }
+    setDay(p.days, d.date, after);
     // a container the plan didn't have is made only to add to it, so an undo leaves the plan exactly as it was
     if (d.note === null || d.note === '') { if (p.notes) delete p.notes[d.date]; } else if (d.note !== undefined) (p.notes ||= {})[d.date] = d.note;
     if (d.decision === null) { if (p.daily) delete p.daily[d.date]; } else if (d.decision !== undefined) (p.daily ||= {})[d.date] = { action: d.decision.action, reason: d.decision.reason.trim() };
@@ -372,6 +428,7 @@ export function applyDays(plan, days) {
   // a container a removal leaves empty goes too, so undoing an addition leaves no empty notes / daily / optional behind
   for (const k of /** @type {const} */ (['notes', 'daily'])) if (p[k] && !Object.keys(p[k]).length && !(plan && k in plan && !Object.keys(plan[k] || {}).length)) delete p[k];
   if (p.optional && !p.optional.length && !(plan?.optional && !plan.optional.length)) delete p.optional;
+  if (refused.length) return { error: `Nothing was written: ${refused.join('; ')}.` };
   return { plan: p, replaced };
 }
 

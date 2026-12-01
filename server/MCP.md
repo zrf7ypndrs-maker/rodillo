@@ -25,7 +25,8 @@ writes), `src/coach.js` (what the tools say and do, pure), `public/consent.js` (
 - `instructions`: short (under 1,500 characters, a unit test checks), never naming an assistant: use the tools only in
   conversations about the rider's riding, training, plan or Rodillo and leave them alone otherwise (Agustín, Dec 1); then
   call `get_briefing` first, coach from the notes (never present a coach default as the rider's rule, keep to their days and cap), ask
-  before every write and log it with `log_change`, use library ids, run the interview for a new rider.
+  before every write and log it with `log_change`, use library ids, run the interview for a new rider; a day holds up
+  to 3 sessions: add easy rides alongside strength rather than over it, ask before replacing or removing one (session 9).
 - Origin: absent, any https origin or localhost is fine; anything else is 403. The rider is carried by a bearer
   token, never a cookie.
 - Every request needs an access token. Without one (or a bad, expired, revoked, other-resource or paused-rider token):
@@ -82,8 +83,8 @@ the browser and updated when it changes; until then America/Chicago, and the bri
 | `get_ride` | One ride's summary and intervals (target, average, %, HR, cadence), from its R2 file through the rider's own index row |
 | `training_load` | `days` (42, 7 to 120): Fitness / Fatigue / Form series, 8 weeks of load by zone, time in zones (this week, 28 days), plan done and interval scores, 90-day power curve, FTP estimates. js/stats.js, the Training tab's numbers |
 | `list_workouts` | `source` (library, coach, Mine), `tag`: ids, minutes, estimated TSS, ERG or slope, hard |
-| `get_plan` | `from`, `to` (at most 62 days) |
-| `set_days` | `days: [{ date, workout (id, "rest", "strength" or null), note?, optional?, decision? }]`; `decision` is the daily coach's call (`plan.daily[date]`: `{ action: kept / scaled / swapped / moved / rest, reason }`, shown on Today; null removes it). Dates 60 days back to 400 ahead. The whole plan goes through `checkPlan()`; only problems the write adds fail it (unknown id, over `maxMinutes`), with checkPlan's own words and nothing written. Answers `replaced` (each day as it was, in set_days' shape: sending it back restores the plan exactly) |
+| `get_plan` | `from`, `to` (at most 62 days). A day's `plan` is its one entry as before, or a list in order for a day with several sessions |
+| `set_days` | `days: [{ date, add? | remove? | workouts? | workout?, replace?, note?, optional?, decision? }]`, one way to change the entries per day (launch session 9): `add` an entry to what the day has (an easy ride next to strength; on a rest day it replaces the rest), `remove` one, `workouts` the whole list (1 to 3), `workout` the one entry or null to clear the day; none of them changes only the note / optional / decision. **Replacing or removing an entry the day has needs `replace: true`**; without it nothing is written and the answer names what the day holds (a reorder or an addition never needs it). `decision` is the daily coach's call (`plan.daily[date]`: `{ action: kept / scaled / swapped / moved / rest, reason }`, shown on Today; null removes it). Dates 60 days back to 400 ahead. The whole plan goes through `checkPlan()`; only problems the write adds fail it (unknown id, a ride over `maxMinutes`, more than 3, rest not alone, strength twice), with checkPlan's own words and nothing written. Answers `replaced` (each day as it was, with `workout` or `workouts` and `replace: true`: sending it back restores the plan exactly, lists included) |
 | `add_workout` | `workout { id: "coach-...", name, steps, description?, tags? }`, checked by the workout engine (flattens, every step has a duration or distance, up to 6 hours). Never a library or Mine id. `{ id, remove: true }` removes a coach workout no plan day from today on uses. Answers `replaced` |
 | `set_ftp` | `watts` (50 to 600), `source`: `plan.ftp`, `ftpSetAt`, `ftpSource` (the app takes it like any newer FTP). Answers the old values |
 | `get_notes` | The coach notes in full |

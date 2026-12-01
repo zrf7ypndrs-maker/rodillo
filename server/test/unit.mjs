@@ -495,7 +495,7 @@ test('set_days: input checks, the change applied, and what it replaced puts the 
   assert.match(checkDays([{ date: '2026-12-02', workout: '' }], today), /workout/);
   assert.equal(checkDays([{ date: '2026-12-02', workout: null, note: null, optional: false }], today), null);
   const plan = { name: 'P', days: { '2026-12-02': 'z2-60', '2026-12-03': 'rest' }, notes: { '2026-12-02': 'n' }, optional: ['2026-12-03'], settings: { a: 1 }, ftp: 200 };
-  const change = [{ date: '2026-12-02', workout: 'vo2-4x4-108', note: null }, { date: '2026-12-03', workout: null, optional: false }, { date: '2026-12-04', workout: 'z2-45', note: 'new', optional: true }];
+  const change = [{ date: '2026-12-02', workout: 'vo2-4x4-108', note: null, replace: true }, { date: '2026-12-03', workout: null, optional: false, replace: true }, { date: '2026-12-04', workout: 'z2-45', note: 'new', optional: true }];
   const r = applyDays(plan, change);
   assert.deepEqual(r.plan.days, { '2026-12-02': 'vo2-4x4-108', '2026-12-04': 'z2-45' });
   assert.deepEqual(r.plan.notes, { '2026-12-04': 'new' });
@@ -504,10 +504,71 @@ test('set_days: input checks, the change applied, and what it replaced puts the 
   const back = applyDays(r.plan, r.replaced).plan;
   assert.deepEqual(back, plan);
   // a decision (plan.daily) on a plan that had none: the undo leaves no empty daily behind
-  const d = applyDays(plan, [{ date: '2026-12-02', workout: 'rest', decision: { action: 'rest', reason: ' Form heavy. ' } }]);
+  const d = applyDays(plan, [{ date: '2026-12-02', workout: 'rest', replace: true, decision: { action: 'rest', reason: ' Form heavy. ' } }]);
   assert.deepEqual(d.plan.daily, { '2026-12-02': { action: 'rest', reason: 'Form heavy.' } });
   assert.deepEqual(applyDays(d.plan, d.replaced).plan, plan);
   assert.match(checkDays([{ date: '2026-12-02', workout: 'rest', decision: { action: 'maybe', reason: 'x' } }], today), /decision/);
+});
+
+test('set_days with several sessions a day: add, remove and set, replace: true to replace or remove, undo restores a list exactly', async () => {
+  const { checkDays, applyDays, dayNow, entriesAfter } = await import('../src/coach.js');
+  const today = '2026-12-01';
+  // the input: one way to change the entries per day, the list 1 to 3, replace a boolean
+  assert.match(checkDays([{ date: '2026-12-03', add: 'z2-45', workout: 'z2-45' }], today), /one of workout, workouts, add or remove/);
+  assert.match(checkDays([{ date: '2026-12-03', workouts: [] }], today), /1 to 3/);
+  assert.match(checkDays([{ date: '2026-12-03', workouts: ['a', 'b', 'c', 'd'] }], today), /1 to 3/);
+  assert.match(checkDays([{ date: '2026-12-03', workouts: ['a', ''] }], today), /1 to 3/);
+  assert.match(checkDays([{ date: '2026-12-03', add: '' }], today), /add is/);
+  assert.match(checkDays([{ date: '2026-12-03', remove: 5 }], today), /remove is/);
+  assert.match(checkDays([{ date: '2026-12-03', add: 'z2-45', replace: 'yes' }], today), /replace is true or false/);
+  assert.equal(checkDays([{ date: '2026-12-03', add: 'z2-45' }, { date: '2026-12-04', note: 'only a note' }], today), null, 'no entry change: only the note');
+  const plan = { name: 'P', days: { '2026-12-03': 'strength', '2026-12-05': ['z2-45', 'strength'], '2026-12-06': 'rest' }, ftp: 200 };
+  const undo = (r) => applyDays(r.plan, r.replaced).plan;
+
+  // add an easy spin to the strength day: no replace needed, stored as a list; undo puts back the one entry
+  const add = applyDays(plan, [{ date: '2026-12-03', add: 'z2-45' }]);
+  assert.deepEqual(add.plan.days['2026-12-03'], ['strength', 'z2-45']);
+  assert.deepEqual(add.replaced, [{ date: '2026-12-03', workout: 'strength', note: null, optional: false, decision: null, replace: true }]);
+  assert.deepEqual(undo(add), plan);
+  assert.deepEqual(applyDays(plan, [{ date: '2026-12-10', add: 'z2-45' }]).plan.days['2026-12-10'], 'z2-45', 'adding to an empty day: one entry, as before');
+
+  // replacing without replace: true is refused, naming what the day has; with it, done
+  const hard = applyDays(plan, [{ date: '2026-12-03', workout: 'vo2-4x4-108' }]);
+  assert.match(hard.error, /^Nothing was written: 2026-12-03 has strength: this would replace strength\. Ask the rider first, then send replace: true/);
+  const hardYes = applyDays(plan, [{ date: '2026-12-03', workout: 'vo2-4x4-108', replace: true }]);
+  assert.equal(hardYes.plan.days['2026-12-03'], 'vo2-4x4-108');
+  assert.deepEqual(undo(hardYes), plan);
+  assert.match(applyDays(plan, [{ date: '2026-12-05', workouts: ['vo2-4x4-108', 'strength'] }]).error, /2026-12-05 has z2-45 \+ strength: this would replace z2-45/);
+  assert.ok(!applyDays(plan, [{ date: '2026-12-05', workouts: ['strength', 'z2-45'] }]).error, 'a reorder loses nothing: no replace needed');
+  assert.match(applyDays(plan, [{ date: '2026-12-06', add: 'z2-45' }]).error, /2026-12-06 has rest: this would replace rest/, 'a ride on a rest day replaces the rest');
+  assert.equal(applyDays(plan, [{ date: '2026-12-06', add: 'z2-45', replace: true }]).plan.days['2026-12-06'], 'z2-45');
+
+  // remove one entry from a list: needs replace: true; leaves the other as one entry; undo restores the list exactly
+  assert.match(applyDays(plan, [{ date: '2026-12-05', remove: 'z2-45' }]).error, /this would replace z2-45/);
+  const rm = applyDays(plan, [{ date: '2026-12-05', remove: 'z2-45', replace: true }]);
+  assert.equal(rm.plan.days['2026-12-05'], 'strength');
+  assert.deepEqual(rm.replaced[0], { date: '2026-12-05', workouts: ['z2-45', 'strength'], note: null, optional: false, decision: null, replace: true });
+  assert.deepEqual(undo(rm), plan);
+  assert.match(applyDays(plan, [{ date: '2026-12-05', remove: 'vo2-4x4-108', replace: true }]).error, /"vo2-4x4-108" isn't planned that day \(it has z2-45 \+ strength\)/);
+  const clear = applyDays(plan, [{ date: '2026-12-05', remove: 'z2-45', replace: true }, { date: '2026-12-03', remove: 'strength', replace: true }]);
+  assert.equal('2026-12-03' in clear.plan.days, false, 'the last entry removed: the day is left out');
+  assert.deepEqual(undo(clear), plan);
+
+  // set the whole list; clear a list day with workout: null
+  const set = applyDays(plan, [{ date: '2026-12-04', workouts: ['vo2-4x4-108', 'z2-45'] }, { date: '2026-12-05', workout: null, replace: true }]);
+  assert.deepEqual(set.plan.days, { '2026-12-03': 'strength', '2026-12-04': ['vo2-4x4-108', 'z2-45'], '2026-12-06': 'rest' });
+  assert.deepEqual(undo(set), plan);
+  assert.deepEqual(applyDays(plan, [{ date: '2026-12-04', workouts: ['z2-45'] }]).plan.days['2026-12-04'], 'z2-45', 'a one-item list is stored as the entry');
+
+  // a refusal on one day writes nothing for any day
+  const mixed = applyDays(plan, [{ date: '2026-12-04', add: 'z2-45' }, { date: '2026-12-03', workout: 'z2-60' }]);
+  assert.ok(mixed.error && !('plan' in mixed));
+  // only the note: the entries stay, and undo too
+  const note = applyDays(plan, [{ date: '2026-12-05', note: 'Spin first.' }]);
+  assert.deepEqual(note.plan.days['2026-12-05'], ['z2-45', 'strength']);
+  assert.deepEqual(undo(note), plan);
+  assert.deepEqual(dayNow({ days: {} }, '2026-12-09'), { date: '2026-12-09', workout: null, note: null, optional: false, decision: null, replace: true });
+  assert.deepEqual(entriesAfter(['strength'], { date: 'x', add: 'z2-45' }), ['strength', 'z2-45']);
 });
 
 test('OAuth pure checks: redirect URIs (loopback any port), resource indicator, registration, client metadata documents', async () => {
