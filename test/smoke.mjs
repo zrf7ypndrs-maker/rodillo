@@ -564,6 +564,13 @@ async function todayRun(viewport, label) {
     await page.clock.setFixedTime(when);
     await page.reload({ waitUntil: 'load' });
     await page.waitForFunction(() => document.querySelector('#today .hero') && document.querySelectorAll('#week-strip .day').length, null, { timeout: 5000 });
+    // the first signed-in load sends this browser's time zone (launch session 8) and redraws Today once it's written:
+    // wait for that, so the checks below see the settled screen
+    await page.waitForFunction(() => {
+      const st = JSON.parse(localStorage.getItem('rodillo.settings') || '{}'), pend = JSON.parse(localStorage.getItem('rodillo.settingsPending') || '{}');
+      return st.timeZone && !('timeZone' in pend);
+    }, null, { timeout: 5000 }).catch(() => fail('the time zone write never settled'));
+    await page.waitForFunction(() => document.querySelector('#today .hero') && document.querySelectorAll('#week-strip .day').length, null, { timeout: 5000 });
   };
   const toRideAndBack = async (sel, tab) => {
     await page.click(sel);
@@ -608,7 +615,11 @@ async function todayRun(viewport, label) {
   }, phone, { timeout: 3000 }).then(() => true, () => false);
   if (!coachOk) fail(`hero coach line ${phone ? 'shown on the phone (the card has it)' : 'hidden on desktop'}`);
   // big numbers (premium look, phone Nov 12, desktop Nov 13) replace the meta line on both layouts
-  if (!(await vis('#today .hero-nums')) || await vis('#today .hero-meta')) fail('hero shows the meta line instead of the big numbers');
+  const numsOk = await page.waitForFunction(() => {
+    const v = (sel) => { const el = document.querySelector(sel); return !!el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).display !== 'none'; };
+    return v('#today .hero-nums') && !v('#today .hero-meta');
+  }, null, { timeout: 3000 }).then(() => true, () => false);
+  if (!numsOk) fail('hero shows the meta line instead of the big numbers');
   if (hero.main?.replace(/W$/, '') !== set.match(/at ([\d/]+) W/)[1]) fail(`hero main watts ${hero.main}, set "${set}"`);
   // the profile readout (mouse on desktop, a tap on the phone): the first interval (a ramp, the readout kept inside
   // the chart), the first rep, the last step; how it comes and goes

@@ -300,7 +300,7 @@ export class ApiSync {
 
   /**
    * The AI apps connected to this account through Rodillo's MCP server (launch session 8), newest first.
-   * @returns {Promise<import('./account.js').Connection[]>}
+   * @returns {Promise<import('./types.js').Connection[]>}
    */
   async connections() { return (await this.call('/api/connections'))?.connections || []; }
 

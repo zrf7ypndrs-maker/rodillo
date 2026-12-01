@@ -587,4 +587,12 @@
  * @property {(ride: any) => any} downloadFit
  */
 
+/**
+ * @typedef {object} Connection An AI app connected through Rodillo's MCP server (GET /api/connections, launch session 8).
+ * @property {string} id
+ * @property {string} name   the app's name, as it registered (Claude, ChatGPT, Gemini, ...)
+ * @property {number} connectedAt  Unix ms
+ * @property {number | null} usedAt  Unix ms of its last tool call (to the hour), null before the first
+ */
+
 export {};

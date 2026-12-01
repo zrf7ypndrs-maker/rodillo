@@ -11,13 +11,7 @@ import { zip, deflateRaw } from './zip.js';
 /** @typedef {import('./types.js').RideDoc} RideDoc */
 /** @typedef {import('./zip.js').ZipEntry} ZipEntry */
 
-/**
- * @typedef {object} Connection An AI app connected through Rodillo's MCP server (GET /api/connections, launch session 8).
- * @property {string} id
- * @property {string} name   the app's name, as it registered (Claude, ChatGPT, Gemini, ...)
- * @property {number} connectedAt  Unix ms
- * @property {number | null} usedAt  Unix ms of its last tool call (to the hour), null before the first
- */
+/** @typedef {import('./types.js').Connection} Connection */
 
 /** A day for people: "Dec 1" (with the year when it isn't this year's). @param {number} ms @param {number} now */
 const shortDay = (ms, now) => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(new Date(ms).getFullYear() !== new Date(now).getFullYear() ? { year: 'numeric' } : {}) });

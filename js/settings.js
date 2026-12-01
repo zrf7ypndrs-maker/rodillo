@@ -207,7 +207,7 @@ export function renderAccount(msg = '') {
 async function renderConnections() {
   const el = $('#ai-list'), gh = syncClient();
   if (!el || typeof gh?.connections !== 'function') return;
-  /** @type {import('./account.js').Connection[]} */
+  /** @type {import('./types.js').Connection[]} */
   let list;
   try { list = await gh.connections(); } catch { el.innerHTML = '<div class="muted">Couldn\'t load them. Check your connection.</div>'; return; }
   const { connectionLine } = await import('./account.js');
