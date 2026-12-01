@@ -117,7 +117,7 @@ export const TOOLS = [
   },
   {
     name: 'log_change', title: 'Log a change', annotations: { title: 'Log a change', ...W },
-    description: 'Appends one dated line to the change log in the coach notes. Call it after every plan, workout or FTP change, saying what changed and why. '
+    description: 'Appends one line to the change log in the coach notes; the date is added for you. Call it after every plan, workout or FTP change, saying what changed and why. '
       + 'The log is append-only: to correct a line, log another.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', maxLength: 600, description: 'what changed and why, one line' } } },
   },

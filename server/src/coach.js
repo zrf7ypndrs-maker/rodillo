@@ -421,7 +421,9 @@ export function cleanWorkout(w) {
  * @param {string} notes @param {string} today @param {string} text
  */
 export function appendLog(notes, today, text) {
-  const line = `- ${today}: ${text.replace(/\s+/g, ' ').trim()}`;
+  // the date is ours: a leading date the assistant copied from older lines ("2026-11-20 (chat): ...") is dropped
+  const said = text.replace(/\s+/g, ' ').trim().replace(/^\d{4}-\d{2}-\d{2}:?\s*/, '');
+  const line = `- ${today}${said.startsWith('(') ? ' ' : ': '}${said}`;
   const base = String(notes || '').trimEnd();
   const at = base.search(/^## Change log\s*$/m);
   if (at < 0) return { notes: `${base}${base ? '\n\n' : ''}## Change log\n${line}\n`, line };

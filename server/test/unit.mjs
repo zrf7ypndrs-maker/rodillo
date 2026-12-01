@@ -480,6 +480,9 @@ test('coach notes: the briefing quotes rules, goal, the current block and the la
   // a log that isn't the last section: the line goes at the end of the log, before the next heading
   const mid = appendLog('## Change log\n- old\n\n## Their rules\n- x\n', '2026-12-01', 'new');
   assert.equal(mid.notes, '## Change log\n- old\n- 2026-12-01: new\n\n## Their rules\n- x\n');
+  // a date the assistant copied from older lines is dropped, so the line carries one date (seen live Dec 1)
+  assert.equal(appendLog('', '2026-12-01', '2026-12-01 (chat): Tue rest. (Claude)').line, '- 2026-12-01 (chat): Tue rest. (Claude)');
+  assert.equal(appendLog('', '2026-12-01', '2026-11-30: moved.').line, '- 2026-12-01: moved.');
 });
 
 test('set_days: input checks, the change applied, and what it replaced puts the plan back exactly', async () => {
