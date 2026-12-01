@@ -1625,7 +1625,8 @@ test('MCP protocol: initialize (2025 clients, no session), tools/list with annot
   assert.deepEqual([r.serverInfo.name, r.serverInfo.title], ['rodillo', 'Rodillo']);
   assert.ok(r.serverInfo.icons.some((i) => i.src === `${BASE}/icons/icon-512.png` && i.sizes[0] === '512x512'));
   assert.ok(r.instructions.length < 1500, `instructions ${r.instructions.length} characters`);
-  assert.match(r.instructions, /get_briefing first/);
+  assert.match(r.instructions, /call get_briefing first/);
+  assert.match(r.instructions, /Leave them alone in any other conversation/);
   assert.doesNotMatch(r.instructions, /Claude|ChatGPT|Gemini|\u2014/);
   assert.equal((await mcp(t, 'initialize', { protocolVersion: '2024-11-05' })).body.result.protocolVersion, '2025-11-25', 'an older ask gets the newest legacy one');
   assert.equal((await mcp(t, 'notifications/initialized', {}, { raw: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })).status, 202);

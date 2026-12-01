@@ -551,5 +551,11 @@ test('MCP pure checks: protocol eras and header validation, the Origin rule, ins
   for (const no of ['null', 'http://evil.example', 'file://x']) assert.ok(!m.originOk(no), no);
   assert.ok(m.INSTRUCTIONS.length < 1500, `${m.INSTRUCTIONS.length} characters`);
   assert.doesNotMatch(m.INSTRUCTIONS, /Claude|ChatGPT|Gemini/);
-  for (const want of [/get_briefing first/, /never present one as their rule/, /log_change/, /wait for the rider's yes/, /new rider/i]) assert.match(m.INSTRUCTIONS, want);
+  for (const want of [/call get_briefing first/, /never present one as their rule/, /log_change/, /wait for the rider's yes/, /new rider/i]) assert.match(m.INSTRUCTIONS, want);
+  // scoped (Agustín, Dec 1): only chats about riding call Rodillo; unrelated chats leave it alone
+  assert.match(m.INSTRUCTIONS, /only when the conversation is about the rider's riding, training, plan/);
+  assert.match(m.INSTRUCTIONS, /Leave them alone in any other conversation/);
+  assert.doesNotMatch(m.INSTRUCTIONS, /every conversation/);
+  const { TOOLS } = await import('../src/tools.js');
+  assert.doesNotMatch(TOOLS.find((x) => x.name === 'get_briefing').description, /every conversation/);
 });

@@ -43,7 +43,7 @@ Agustín's own indoor cycling app (vanilla JS). `main` is the github.io app (dat
 - The app's data goes only through js/api-sync.js (`ApiSync`): a new call is an endpoint + an `ApiSync` method + test/fake-api.mjs + an `appClient` test in server/test/worker.mjs.
 - New HTML pages of the app go in `APP_PAGES` and wrangler.toml's `run_worker_first`; public pages never do.
 - Free plan only: 10 ms CPU and under 50 D1 queries per request (measured in server/test/worker.mjs), no KV.
-- **MCP server** (server/MCP.md): follow the MCP authorization spec as written, never tuned for one client. Tools take the rider only from the token; every write is a versioned `update()` that returns what it replaced; plan writes fail with checkPlan's words. A new tool gets a Worker test, a read-only or destructive annotation and a line in MCP.md. Server instructions stay under 1,500 characters and never name an assistant.
+- **MCP server** (server/MCP.md): follow the MCP authorization spec as written, never tuned for one client. Tools take the rider only from the token; every write is a versioned `update()` that returns what it replaced; plan writes fail with checkPlan's words. A new tool gets a Worker test, a read-only or destructive annotation and a line in MCP.md. Server instructions stay under 1,500 characters, never name an assistant, and keep the tools to conversations about the rider's riding (unrelated chats never call Rodillo).
 
 ## Index (feature area: code, project doc)
 - Today, Calendar, overview, home nav: js/today.js, js/app.js (`setTab`); `claude/rodillo-home-redesign.md` (current state section), `claude/rodillo-ux-roadmap.md`.

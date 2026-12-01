@@ -22,8 +22,9 @@ writes), `src/coach.js` (what the tools say and do, pure), `public/consent.js` (
 - Methods: `initialize`, `server/discover`, `ping`, `tools/list`, `tools/call`; notifications get 202.
 - `serverInfo`: name `rodillo`, title `Rodillo`, `websiteUrl`, `icons` (the rolling pin: /icons/icon-512.png,
   /icons/icon-192.png, /icons/favicon.svg). `/favicon.ico` (public/favicon.ico, 16/32/48) is served at the root too.
-- `instructions`: short (under 1,500 characters, a unit test checks), never naming an assistant: call `get_briefing`
-  first, coach from the notes (never present a coach default as the rider's rule, keep to their days and cap), ask
+- `instructions`: short (under 1,500 characters, a unit test checks), never naming an assistant: use the tools only in
+  conversations about the rider's riding, training, plan or Rodillo and leave them alone otherwise (Agustín, Dec 1); then
+  call `get_briefing` first, coach from the notes (never present a coach default as the rider's rule, keep to their days and cap), ask
   before every write and log it with `log_change`, use library ids, run the interview for a new rider.
 - Origin: absent, any https origin or localhost is fine; anything else is 403. The rider is carried by a bearer
   token, never a cookie.
@@ -76,7 +77,7 @@ the browser and updated when it changes; until then America/Chicago, and the bri
 
 | Tool | What |
 | --- | --- |
-| `get_briefing` | First call in every conversation. Today, the rider's rules / goal / current block and the last change-log lines from the coach notes (by heading), today and the next 7 days (workout, minutes, TSS, notes, optional, coach decisions, what was ridden), Fitness / Fatigue / Form now and this week, plan done (4 weeks), the last 5 rides in one line each, FTP and when it was set, the latest coach decisions, and `status` (rides, plan empty / starter / coached / ended). A new rider gets `newRider`: the short interview, the coach defaults and what to do next |
+| `get_briefing` | First call in a conversation about the rider's riding (never in unrelated ones). Today, the rider's rules / goal / current block and the last change-log lines from the coach notes (by heading), today and the next 7 days (workout, minutes, TSS, notes, optional, coach decisions, what was ridden), Fitness / Fatigue / Form now and this week, plan done (4 weeks), the last 5 rides in one line each, FTP and when it was set, the latest coach decisions, and `status` (rides, plan empty / starter / coached / ended). A new rider gets `newRider`: the short interview, the coach defaults and what to do next |
 | `get_rides` | `since`, `limit` (20, at most 100): one line per ride, newest first |
 | `get_ride` | One ride's summary and intervals (target, average, %, HR, cadence), from its R2 file through the rider's own index row |
 | `training_load` | `days` (42, 7 to 120): Fitness / Fatigue / Form series, 8 weeks of load by zone, time in zones (this week, 28 days), plan done and interval scores, 90-day power curve, FTP estimates. js/stats.js, the Training tab's numbers |

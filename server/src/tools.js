@@ -33,7 +33,7 @@ const STEPS_HELP = 'Steps: ERG { dur: seconds, power: fraction of FTP } or a ram
 export const TOOLS = [
   {
     name: 'get_briefing', title: 'Rodillo briefing', annotations: { title: 'Rodillo briefing', ...R },
-    description: 'Call this first in every conversation, before anything else. One compact answer: today\'s date in the rider\'s time zone; '
+    description: 'Call this first when the conversation is about the rider\'s riding, training, plan or Rodillo (not in unrelated conversations). One compact answer: today\'s date in the rider\'s time zone; '
       + 'their rules, goal and current block from the coach notes and the latest change-log lines; today and the next 7 days of the plan '
       + '(workout, minutes, TSS, notes, optional, coach decisions); Fitness, Fatigue and Form now (the numbers Rodillo shows); this week; '
       + 'plan done in the last 4 weeks; the last 5 rides; FTP and when it was set; and whether the rider is new (then a short interview to run).',
