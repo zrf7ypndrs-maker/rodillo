@@ -55,6 +55,11 @@ export function deleteSql() {
     'UPDATE invites SET used_by = NULL WHERE used_by = ?1',
     'DELETE FROM rides WHERE user_id = ?1',
     'DELETE FROM docs WHERE user_id = ?1',
+    // launch session 8: connected AI apps (tokens, codes, grants) and the tool-call count
+    'DELETE FROM oauth_tokens WHERE user_id = ?1',
+    'DELETE FROM oauth_codes WHERE user_id = ?1',
+    'DELETE FROM oauth_grants WHERE user_id = ?1',
+    'DELETE FROM mcp_usage WHERE user_id = ?1',
     'DELETE FROM session WHERE "userId" = ?1',
     'DELETE FROM account WHERE "userId" = ?1',
     'DELETE FROM "user" WHERE id = ?1',

@@ -421,7 +421,8 @@ test('signed out, the root and /index.html get only the sign-in page: no app scr
   // launch session 6: the page for the new app, in plain words (what, where, who, no selling, the two services,
   // export and delete, the admin's pause and delete, the contact, the spot session 9 fills)
   for (const want of [/Cloudflare D1/, /Cloudflare R2/, /technical access/, /isn't sold/, /no ads/, /<b>Google<\/b>, for signing in, and <b>Cloudflare<\/b>/,
-    /Export my data/, /Delete my account/, /can pause an account/, /agustin\.lagoscharme@gmail\.com/, /id="claude"/]) assert.match(text, want);
+    /Export my data/, /Delete my account/, /can pause an account/, /agustin\.lagoscharme@gmail\.com/, /id="ai"/, /https:\/\/rodillo\.app\/mcp/, /Your chats stay with your AI provider/, /Settings &gt; Account &gt; AI assistants &gt; Disconnect/]) assert.match(text, want);
+  assert.doesNotMatch(text, /Claude|ChatGPT|Gemini/, 'no AI product named (Agustín, Dec 1)');
   assert.doesNotMatch(text, /GitHub|WHOOP|used by its author only|legal advice|\u2014/);
   // /join and /api keep working signed out; the old WHOOP page (GitHub only) isn't on this address
   assert.match(await (await w.request('/join')).text(), /Join Rodillo/);
@@ -1292,7 +1293,8 @@ test('account delete and the riders list stay well under 50 D1 queries', async (
   const res = await dataApi(new Request(`${BASE}/api/account/delete`, { method: 'POST', headers: { cookie: a.jar.header(), 'content-type': 'application/json', origin: BASE }, body: '{"confirm":"DELETE"}' }), env, { getSession });
   assert.equal(res.status, 200);
   const del = c.take();
-  assert.ok(del <= 12, `delete: ${del} queries`);
+  // launch session 8: four more statements in the batch (AI app tokens, codes, connections, tool-call counts)
+  assert.ok(del <= 16, `delete: ${del} queries`);
   const admin = await account('admin');
   c.take();
   const list = await adminApi(new Request(`${BASE}/api/admin/riders`, { method: 'POST', headers: { cookie: admin.jar.header(), 'content-type': 'application/json', origin: BASE }, body: '{}' }), env, { getSession });
@@ -1366,3 +1368,609 @@ test('app client: importRides / importPrints / deleteRides against the Worker, p
   await assert.rejects(appClient((await account('rider')).jar).importPrints(), (e) => e.status === 403 && e.body.error === 'admin_only');
 });
 
+
+// ------------------------------------------------------------------ the MCP server and its OAuth (launch session 8)
+
+const MCP = `${BASE}/mcp`;
+const CLAUDE_CB = 'https://claude.ai/api/mcp/auth_callback';
+const b64u = (buf) => Buffer.from(buf).toString('base64url');
+const nodeCrypto = await import('node:crypto');
+const s256 = (v) => nodeCrypto.createHash('sha256').update(v).digest('base64url');
+
+/** Dynamic Client Registration, the way Claude does it (a public client). */
+async function registerClient(body = {}) {
+  const res = await w.request('/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CLAUDE_CB], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], ...body }) });
+  return { status: res.status, body: await res.json() };
+}
+
+/** The authorization URL a client opens. */
+function authorizeUrl(clientId, { challenge, redirect = CLAUDE_CB, state = 'st-1', resource = MCP, extra = {} } = {}) {
+  const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: 'S256', state, scope: 'rodillo', ...(resource ? { resource } : {}), ...extra });
+  return `/oauth/authorize?${q}`;
+}
+
+/** The consent page's ticket, and Approve or Cancel the way consent.js sends it. */
+async function decide(jar, html, approve = true, origin = BASE) {
+  const ticket = html.match(/id="ticket" value="([^"]+)"/)?.[1];
+  const res = await w.request('/oauth/decision', { method: 'POST', jar, headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ ticket, approve }) });
+  return { status: res.status, body: await res.json() };
+}
+
+/** The token endpoint, form-encoded like Claude sends it. */
+async function tokenCall(params, headers = {}) {
+  const res = await w.request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers }, body: new URLSearchParams(params).toString() });
+  return { status: res.status, body: await res.json() };
+}
+
+/** A rider connects an AI app all the way: registration, consent, code, tokens. */
+async function connectApp(a, { name = 'Claude', body = {} } = {}) {
+  const reg = await registerClient({ client_name: name, ...body });
+  assert.equal(reg.status, 201, JSON.stringify(reg.body));
+  const verifier = b64u(nodeCrypto.randomBytes(32));
+  const page = await w.request(authorizeUrl(reg.body.client_id, { challenge: s256(verifier) }), { jar: a.jar });
+  assert.equal(page.status, 200);
+  const d = await decide(a.jar, await page.text());
+  assert.equal(d.status, 200, JSON.stringify(d.body));
+  const back = new URL(d.body.redirect);
+  const tok = await tokenCall({ grant_type: 'authorization_code', code: back.searchParams.get('code'), code_verifier: verifier, client_id: reg.body.client_id, redirect_uri: CLAUDE_CB, resource: MCP });
+  assert.equal(tok.status, 200, JSON.stringify(tok.body));
+  return { client: reg.body, ...tok.body };
+}
+
+/** One MCP request with a token. modern: the 2026-07-28 shape with its headers. */
+async function mcp(token, method, params = {}, { modern = false, id = 1, headers = {}, raw } = {}) {
+  const h = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(token ? { authorization: `Bearer ${token}` } : {}) };
+  const body = { jsonrpc: '2.0', id, method, params };
+  if (modern) {
+    body.params = { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } };
+    Object.assign(h, { 'mcp-protocol-version': '2026-07-28', 'mcp-method': method }, method === 'tools/call' ? { 'mcp-name': params.name } : {});
+  } else Object.assign(h, { 'mcp-protocol-version': '2025-06-18' });
+  const res = await w.request(MCP, { method: 'POST', headers: { ...h, ...headers }, body: raw ?? JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
+}
+
+/** A tool call's answer: { json, text, isError }. */
+async function tool(token, name, args = {}, o = {}) {
+  const r = await mcp(token, 'tools/call', { name, arguments: args }, o);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const c = r.body.result;
+  assert.ok(c, JSON.stringify(r.body));
+  const text = c.content[0].text;
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* a plain text answer */ }
+  return { json, text, isError: c.isError === true, result: c };
+}
+
+test('MCP discovery: 401 with the metadata pointer, protected resource and authorization server metadata, CORS', async () => {
+  const r = await mcp(null, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } });
+  assert.equal(r.status, 401);
+  assert.equal(r.headers.get('www-authenticate'), `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource/mcp", scope="rodillo"`);
+  const bad = await mcp('rda_not-a-real-token-at-all', 'tools/list');
+  assert.equal(bad.status, 401);
+  assert.match(bad.headers.get('www-authenticate'), /error="invalid_token"/);
+  for (const p of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']) {
+    const res = await w.request(p);
+    assert.equal(res.status, 200, p);
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.deepEqual(await res.json(), { resource: MCP, authorization_servers: [BASE], scopes_supported: ['rodillo'], bearer_methods_supported: ['header'], resource_name: 'Rodillo', resource_documentation: `${BASE}/` });
+  }
+  const as = await (await w.request('/.well-known/oauth-authorization-server')).json();
+  assert.equal(as.issuer, BASE);
+  assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  assert.ok(as.token_endpoint_auth_methods_supported.includes('none'), 'none: CIMD clients (Claude picks CIMD only with it)');
+  assert.equal(as.client_id_metadata_document_supported, true);
+  assert.equal(as.authorization_response_iss_parameter_supported, true);
+  for (const k of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint', 'revocation_endpoint']) assert.match(as[k], /^https:\/\/rodillo\.app\/oauth\//, k);
+  const pre = await w.request('/oauth/token', { method: 'OPTIONS' });
+  assert.equal(pre.status, 204);
+  // the icons a client can show: the rolling pin at the root and at 512 px
+  for (const p of ['/favicon.ico', '/icons/icon-512.png']) assert.equal((await w.request(p)).status, 200, p);
+  // no GET stream, no sessions
+  const get = await w.request(MCP, { method: 'GET', headers: { accept: 'text/event-stream' } });
+  assert.equal(get.status, 405);
+});
+
+test('OAuth: registration checks redirect URIs; a secret only for confidential clients; bad requests never redirect anywhere unknown', async () => {
+  for (const uris of [['http://evil.example/cb'], ['javascript:alert(1)'], ['https://a.example/cb#x'], []]) {
+    const r = await registerClient({ redirect_uris: uris });
+    assert.equal(r.status, 400, JSON.stringify(uris));
+    assert.match(r.body.error, /invalid_redirect_uri|invalid_client_metadata/);
+  }
+  const pub = await registerClient();
+  assert.equal(pub.status, 201);
+  assert.match(pub.body.client_id, /^rdc_/);
+  assert.equal(pub.body.client_secret, undefined, 'a public client gets no secret');
+  const conf = await registerClient({ token_endpoint_auth_method: undefined, client_name: 'Gemini' });
+  assert.equal(conf.body.token_endpoint_auth_method, 'client_secret_basic', "RFC 7591's default");
+  assert.match(conf.body.client_secret, /^rds_/);
+  const row = await w.db.prepare('SELECT secret_hash FROM oauth_clients WHERE id = ?1').bind(conf.body.client_id).first();
+  assert.notEqual(row.secret_hash, conf.body.client_secret, 'only the hash is stored');
+
+  const a = await account('rider');
+  const ch = s256('v'.repeat(43));
+  // unknown client or redirect: a page, not a redirect
+  const unknown = await w.request(authorizeUrl('rdc_nope', { challenge: ch }), { jar: a.jar });
+  assert.equal(unknown.status, 400);
+  assert.match(await unknown.text(), /Can't connect/);
+  const wrongCb = await w.request(authorizeUrl(pub.body.client_id, { challenge: ch, redirect: 'https://evil.example/cb' }), { jar: a.jar });
+  assert.equal(wrongCb.status, 400);
+  // the request's own problems go back to the client, with state and iss
+  for (const [extra, err] of [[{ code_challenge_method: 'plain' }, 'invalid_request'], [{ response_type: 'token' }, 'unsupported_response_type']]) {
+    const res = await w.request(authorizeUrl(pub.body.client_id, { challenge: ch, extra }), { jar: a.jar });
+    assert.equal(res.status, 302);
+    const loc = new URL(res.headers.get('location'));
+    assert.equal(loc.origin + loc.pathname, CLAUDE_CB);
+    assert.deepEqual([loc.searchParams.get('error'), loc.searchParams.get('state'), loc.searchParams.get('iss')], [err, 'st-1', BASE]);
+  }
+  const noPkce = await w.request(authorizeUrl(pub.body.client_id, { challenge: '' }), { jar: a.jar });
+  assert.equal(new URL(noPkce.headers.get('location')).searchParams.get('error'), 'invalid_request');
+  const otherResource = await w.request(authorizeUrl(pub.body.client_id, { challenge: ch, resource: 'https://other.example/mcp' }), { jar: a.jar });
+  assert.equal(new URL(otherResource.headers.get('location')).searchParams.get('error'), 'invalid_target');
+});
+
+test('OAuth: the whole flow, signed out first; consent names the app; PKCE; single-use code; refresh rotates; revoke', async () => {
+  const a = await account('rider');
+  const reg = await registerClient({ client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'] });
+  const verifier = b64u(nodeCrypto.randomBytes(32));
+  const url = authorizeUrl(reg.body.client_id, { challenge: s256(verifier), redirect: 'https://chatgpt.com/connector_platform_oauth_redirect' });
+  // signed out: the sign-in step, naming the app; Continue with Google comes back to this same address
+  const out = await (await w.request(url)).text();
+  assert.match(out, /Sign in to connect ChatGPT/);
+  assert.match(out, new RegExp(`data-back="${url.replace(/[?]/g, '\\?').replace(/&/g, '&amp;')}"`));
+  assert.match(out, /src="\/consent\.js"/);
+  // signed in: the consent page names the app and says what it can do, and where it goes back to
+  const page = await (await w.request(url, { jar: a.jar })).text();
+  assert.match(page, /Connect ChatGPT to Rodillo\?/);
+  assert.match(page, /<b>ChatGPT<\/b> will be able to read your rides and change your training plan\./);
+  assert.match(page, /goes back to <b>chatgpt\.com<\/b>/);
+  assert.match(page, new RegExp(a.email.replace('.', '\\.')));
+  assert.doesNotMatch(page, /\u2014/);
+  // the decision only from this origin, signed in, with the page's own ticket
+  assert.equal((await decide(a.jar, page, true, 'https://evil.example')).status, 403);
+  assert.equal((await decide(new Jar(), page)).status, 401);
+  const stranger = await account('rider');
+  assert.equal((await decide(stranger.jar, page)).status, 400, "another rider can't approve with this page's ticket");
+  const forged = page.replace(/id="ticket" value="([^".]+)\./, 'id="ticket" value="eyJ1Ijoiyyy.');
+  assert.equal((await decide(a.jar, forged)).status, 400);
+  // Cancel: access_denied back to the app
+  const no = await decide(a.jar, page, false);
+  assert.equal(new URL(no.body.redirect).searchParams.get('error'), 'access_denied');
+  // Approve: a code with state and iss
+  const yes = await decide(a.jar, page, true);
+  const back = new URL(yes.body.redirect);
+  assert.equal(back.origin + back.pathname, 'https://chatgpt.com/connector_platform_oauth_redirect');
+  assert.deepEqual([back.searchParams.get('state'), back.searchParams.get('iss')], ['st-1', BASE]);
+  const code = back.searchParams.get('code');
+  const base = { grant_type: 'authorization_code', code, client_id: reg.body.client_id, redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect', resource: MCP };
+  // a wrong verifier fails (and uses the code up, as it should)
+  assert.equal((await tokenCall({ ...base, code_verifier: b64u(nodeCrypto.randomBytes(32)) })).body.error, 'invalid_grant');
+  // a fresh code, the right verifier: tokens; the same code again: refused
+  const code2 = new URL((await decide(a.jar, page, true)).body.redirect).searchParams.get('code');
+  const tok = await tokenCall({ ...base, code: code2, code_verifier: verifier });
+  assert.equal(tok.status, 200);
+  assert.match(tok.body.access_token, /^rda_/);
+  assert.match(tok.body.refresh_token, /^rdr_/);
+  assert.deepEqual([tok.body.token_type, tok.body.expires_in, tok.body.scope], ['Bearer', 3600, 'rodillo']);
+  assert.equal((await tokenCall({ ...base, code: code2, code_verifier: verifier })).body.error, 'invalid_grant', 'a code works once');
+  assert.equal((await tokenCall({ ...base, code: 'x', code_verifier: verifier, client_id: 'rdc_other' })).status, 401);
+  // the token works on /mcp
+  const init = await mcp(tok.body.access_token, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'chatgpt', version: '1' } });
+  assert.equal(init.status, 200);
+  // refresh: a new pair; the old refresh token still works within the grace (a retried answer), then the new one
+  const r1 = await tokenCall({ grant_type: 'refresh_token', refresh_token: tok.body.refresh_token, client_id: reg.body.client_id, resource: MCP });
+  assert.equal(r1.status, 200);
+  assert.notEqual(r1.body.refresh_token, tok.body.refresh_token, 'rotated for a public client');
+  const retry = await tokenCall({ grant_type: 'refresh_token', refresh_token: tok.body.refresh_token, client_id: reg.body.client_id });
+  assert.equal(retry.status, 200, 'within the grace');
+  // past the grace, the old one used again ends the connection (someone may have copied it)
+  await w.db.prepare('UPDATE oauth_tokens SET rotated_at = rotated_at - 120000 WHERE rotated_at IS NOT NULL').run();
+  const reused = await tokenCall({ grant_type: 'refresh_token', refresh_token: tok.body.refresh_token, client_id: reg.body.client_id });
+  assert.equal(reused.body.error, 'invalid_grant');
+  assert.equal((await mcp(r1.body.access_token, 'tools/list')).status, 401, 'the connection ended');
+  // connect again, then revoke the refresh token (what Gemini does on disconnect): the connection is gone
+  const again = await connectApp(a, { name: 'ChatGPT' });
+  const rv = await w.request('/oauth/revoke', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: again.refresh_token, client_id: again.client.client_id }).toString() });
+  assert.equal(rv.status, 200);
+  assert.equal((await mcp(again.access_token, 'tools/list')).status, 401);
+});
+
+test('OAuth: a confidential client authenticates with its secret and keeps its refresh token; a wrong secret is refused', async () => {
+  const a = await account('rider');
+  const reg = await registerClient({ client_name: 'Gemini', token_endpoint_auth_method: 'client_secret_basic', redirect_uris: ['https://oauth-redirect.googleusercontent.com/r/rodillo'] });
+  const verifier = b64u(nodeCrypto.randomBytes(32));
+  const page = await (await w.request(authorizeUrl(reg.body.client_id, { challenge: s256(verifier), redirect: 'https://oauth-redirect.googleusercontent.com/r/rodillo', resource: null }), { jar: a.jar })).text();
+  assert.match(page, /Connect Gemini to Rodillo/);
+  const code = new URL((await decide(a.jar, page)).body.redirect).searchParams.get('code');
+  const basic = (secret) => ({ authorization: `Basic ${Buffer.from(`${reg.body.client_id}:${secret}`).toString('base64')}` });
+  assert.equal((await tokenCall({ grant_type: 'authorization_code', code, code_verifier: verifier }, basic('wrong'))).status, 401);
+  const code2 = new URL((await decide(a.jar, page)).body.redirect).searchParams.get('code');
+  const tok = await tokenCall({ grant_type: 'authorization_code', code: code2, code_verifier: verifier }, basic(reg.body.client_secret));
+  assert.equal(tok.status, 200, JSON.stringify(tok.body));
+  const r = await tokenCall({ grant_type: 'refresh_token', refresh_token: tok.body.refresh_token }, basic(reg.body.client_secret));
+  assert.equal(r.body.refresh_token, tok.body.refresh_token, 'confidential: the same refresh token, extended');
+  assert.equal((await mcp(r.body.access_token, 'tools/list')).status, 200, 'no resource sent: the token is for /mcp');
+});
+
+test('OAuth: a Client ID Metadata Document client (an https client_id) connects; a bad document is refused', async () => {
+  const id = 'https://client.example/oauth/metadata.json';
+  w.serve(id, { client_id: id, client_name: 'Claude', redirect_uris: [CLAUDE_CB], token_endpoint_auth_method: 'none' });
+  const a = await account('rider');
+  const verifier = b64u(nodeCrypto.randomBytes(32));
+  const page = await (await w.request(authorizeUrl(id, { challenge: s256(verifier) }), { jar: a.jar })).text();
+  assert.match(page, /<b>Claude<\/b> will be able to read your rides and change your training plan\./);
+  assert.doesNotMatch(page, /The name comes from the app itself/, 'a metadata document is the app\'s own published name');
+  const code = new URL((await decide(a.jar, page)).body.redirect).searchParams.get('code');
+  const tok = await tokenCall({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: id, redirect_uri: CLAUDE_CB, resource: MCP });
+  assert.equal(tok.status, 200);
+  const wrong = 'https://client.example/oauth/wrong.json';
+  w.serve(wrong, { client_id: 'https://somewhere.else/x.json', client_name: 'X', redirect_uris: [CLAUDE_CB] });
+  assert.equal((await w.request(authorizeUrl(wrong, { challenge: s256(verifier) }), { jar: a.jar })).status, 400);
+  // Claude Code's loopback redirect: any port matches the registered loopback URI, and the page warns
+  const cli = 'https://client.example/oauth/cli.json';
+  w.serve(cli, { client_id: cli, client_name: 'Claude Code', redirect_uris: ['http://localhost/callback', 'http://127.0.0.1/callback'] });
+  const local = await (await w.request(authorizeUrl(cli, { challenge: s256(verifier), redirect: 'http://localhost:53412/callback' }), { jar: a.jar })).text();
+  assert.match(local, /runs on your own computer/);
+  assert.equal((await w.request(authorizeUrl(cli, { challenge: s256(verifier), redirect: 'http://localhost:53412/other' }), { jar: a.jar })).status, 400);
+});
+
+test('MCP protocol: initialize (2025 clients, no session), tools/list with annotations, server/discover and header checks (2026-07-28)', async () => {
+  const a = await account('rider');
+  const t = (await connectApp(a)).access_token;
+  const init = await mcp(t, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-ai', version: '1' } });
+  assert.equal(init.status, 200);
+  assert.equal(init.headers.get('mcp-session-id'), null, 'stateless: no session');
+  const r = init.body.result;
+  assert.equal(r.protocolVersion, '2025-06-18');
+  assert.deepEqual([r.serverInfo.name, r.serverInfo.title], ['rodillo', 'Rodillo']);
+  assert.ok(r.serverInfo.icons.some((i) => i.src === `${BASE}/icons/icon-512.png` && i.sizes[0] === '512x512'));
+  assert.ok(r.instructions.length < 1500, `instructions ${r.instructions.length} characters`);
+  assert.match(r.instructions, /get_briefing first/);
+  assert.doesNotMatch(r.instructions, /Claude|ChatGPT|Gemini|\u2014/);
+  assert.equal((await mcp(t, 'initialize', { protocolVersion: '2024-11-05' })).body.result.protocolVersion, '2025-11-25', 'an older ask gets the newest legacy one');
+  assert.equal((await mcp(t, 'notifications/initialized', {}, { raw: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })).status, 202);
+  const list = (await mcp(t, 'tools/list')).body.result.tools;
+  assert.deepEqual(list.map((x) => x.name), ['get_briefing', 'get_rides', 'get_ride', 'training_load', 'list_workouts', 'get_plan', 'set_days', 'add_workout', 'set_ftp', 'get_notes', 'log_change']);
+  for (const x of list) {
+    assert.equal(typeof x.annotations.readOnlyHint, 'boolean', x.name);
+    assert.equal(x.annotations.destructiveHint, !x.annotations.readOnlyHint, x.name);
+    assert.ok(x.title && x.description && x.inputSchema.type === 'object', x.name);
+  }
+  const writes = list.filter((x) => !x.annotations.readOnlyHint).map((x) => x.name);
+  assert.deepEqual(writes, ['set_days', 'add_workout', 'set_ftp', 'log_change']);
+  assert.equal((await mcp(t, 'ping')).status, 200);
+  assert.equal((await mcp(t, 'resources/list')).body.error.code, -32601);
+  // 2026-07-28: per-request _meta and headers
+  const disc = await mcp(t, 'server/discover', {}, { modern: true });
+  assert.equal(disc.status, 200);
+  assert.ok(disc.body.result.supportedVersions.includes('2026-07-28'));
+  assert.equal(disc.body.result.resultType, 'complete');
+  assert.equal(disc.body.result._meta['io.modelcontextprotocol/serverInfo'].title, 'Rodillo');
+  const ml = await mcp(t, 'tools/list', {}, { modern: true });
+  assert.equal(ml.body.result.tools.length, 11);
+  assert.equal(ml.body.result.cacheScope, 'public');
+  const mismatch = await mcp(t, 'tools/list', {}, { modern: true, headers: { 'mcp-method': 'tools/call' } });
+  assert.deepEqual([mismatch.status, mismatch.body.error.code], [400, -32020]);
+  const noName = await mcp(t, 'tools/call', { name: 'get_notes', arguments: {} }, { modern: true, headers: { 'mcp-name': 'get_rides' } });
+  assert.deepEqual([noName.status, noName.body.error.code], [400, -32020]);
+  const b64name = await mcp(t, 'tools/call', { name: 'get_notes', arguments: {} }, { modern: true, headers: { 'mcp-name': `=?base64?${Buffer.from('get_notes').toString('base64')}?=` } });
+  assert.equal(b64name.status, 200, 'a Base64 sentinel header is decoded');
+  const old = await mcp(t, 'tools/list', {}, { modern: true, headers: { 'mcp-protocol-version': '1999-01-01' } });
+  assert.equal(old.body.error.code, -32020);
+  const unknownMethod = await mcp(t, 'nope/nope', {}, { modern: true });
+  assert.deepEqual([unknownMethod.status, unknownMethod.body.error.code], [404, -32601]);
+  assert.equal((await mcp(t, 'tools/list', {}, { headers: { origin: 'null' } })).status, 403);
+  assert.equal((await mcp(t, 'tools/call', { name: 'drop_tables', arguments: {} })).body.error.code, -32602);
+});
+
+/** A rider with rides, a plan, coach notes and a coach workout, connected to an AI app. */
+async function coachedRider() {
+  const a = await account('rider');
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Santiago' });
+  const day = (n) => { const d = new Date(`${today}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const rides = [-6, -4, -2, -1].map((n, i) => makeRide({ start: `${day(n)}T12:00:00Z`, minutes: 25, seed: i + 2, name: `Ride ${i}` }));
+  rides[3].summary.workoutId = 'z2-45';
+  assert.equal((await api('/rides/save', { jar: a.jar, body: { rides } })).status, 200);
+  const plan = {
+    name: 'Block 1: climbing', ftp: 230, ftpSetAt: '2026-11-01T10:00:00.000Z', ftpSource: 'ramp test 2026-11-01', maxMinutes: 60,
+    days: { [day(-1)]: 'z2-45', [day(0)]: 'vo2-4x4-108', [day(1)]: 'rest', [day(2)]: 'z2-60', [day(3)]: 'strength' },
+    notes: { [day(0)]: 'Hold the last rep.' }, optional: [day(2)], daily: { [day(0)]: { action: 'kept', reason: 'Form is fine.' } },
+    settings: { timeZone: 'America/Santiago', riderKg: 70 }, settingsSetAt: { timeZone: '2026-11-30T10:00:00.000Z', riderKg: '2026-11-30T10:00:00.000Z' },
+  };
+  assert.equal((await api('/plan', { jar: a.jar, body: { version: 0, doc: plan } })).status, 200);
+  const notes = '# Training program\n\n## Their rules\n- Rides Tue, Thu, Sat.\n- 60 min on weekdays.\n\n## Goal\nClimb Farellones in March.\n\n## The block\nBlock 1, 4 weeks.\n\n## Change log\n- 2026-11-01: block written.\n';
+  assert.equal((await api('/notes', { jar: a.jar, body: { version: 0, doc: notes } })).status, 200);
+  const coachW = { version: 1, workouts: [{ id: 'coach-z2-50', name: 'Zone 2, 50 min', tags: ['z2'], steps: [{ dur: 3000, power: 0.65 }] }] };
+  assert.equal((await api('/workouts', { jar: a.jar, body: { version: 0, doc: coachW } })).status, 200);
+  const conn = await connectApp(a);
+  return { ...a, token: conn.access_token, conn, today, day, rides: rides.map((r) => r.summary), plan, notes };
+}
+const planOf = async (a) => (await api('/plan', { jar: a.jar })).body;
+
+test('tools: get_briefing has the rules, the week, Fitness / Fatigue / Form as the app shows them, the last rides and FTP', async () => {
+  const a = await coachedRider();
+  const { json: b } = await tool(a.token, 'get_briefing');
+  assert.equal(b.today, a.today, "today in the rider's zone (Santiago)");
+  assert.equal(b.timeZone, 'America/Santiago');
+  assert.equal(b.timeZoneNote, undefined);
+  assert.match(b.notes.rules, /Tue, Thu, Sat/);
+  assert.match(b.notes.goal, /Farellones/);
+  assert.match(b.notes.block, /4 weeks/);
+  assert.deepEqual(b.notes.recentChanges, ['2026-11-01: block written.']);
+  assert.equal(b.todayAndNext7.length, 8);
+  assert.deepEqual(b.todayAndNext7[0].plan.id, 'vo2-4x4-108');
+  assert.equal(b.todayAndNext7[0].note, 'Hold the last rep.');
+  assert.equal(b.todayAndNext7[0].coachDecision.action, 'kept');
+  assert.equal(b.todayAndNext7[1].plan, 'rest');
+  assert.equal(b.todayAndNext7[2].optional, true);
+  assert.deepEqual([b.plan.ftp, b.plan.ftpSetAt, b.plan.ftpSource, b.plan.maxMinutes], [230, '2026-11-01T10:00:00.000Z', 'ramp test 2026-11-01', 60]);
+  // the same numbers the Training tab computes from the same rides (js/stats.js, start of today)
+  const { loadSeries, loadNow } = await import('../../js/stats.js');
+  const want = loadNow(loadSeries(a.rides, new Date(`${a.today}T12:00`), 120).at(-1));
+  assert.deepEqual([b.load.fitness, b.load.fatigue, b.load.form], [want.fitness, want.fatigue, want.form]);
+  assert.equal(b.lastRides.length, 4);
+  assert.match(b.lastRides[0], /^\d{4}-\d{2}-\d{2}T\d{4} · Ride 3 · workout z2-45 · 25 min · TSS \d+/);
+  assert.equal(b.status.isNew, false);
+  assert.equal(b.newRider, undefined);
+  assert.ok(JSON.stringify(b).length < 6000, `briefing ${JSON.stringify(b).length} characters`);
+});
+
+test('tools: get_briefing for a brand-new rider with an empty plan gives what the interview and a first block need', async () => {
+  const a = await account('rider');
+  // the app's first load made the starter plan (version 0) and nothing else
+  assert.equal((await api('/plan', { jar: a.jar, body: { version: 0, doc: { name: 'My plan', ftp: 150, days: {}, setup: 'new' } } })).status, 200);
+  const t = (await connectApp(a)).access_token;
+  const { json: b } = await tool(t, 'get_briefing');
+  assert.equal(b.timeZone, 'America/Chicago');
+  assert.match(b.timeZoneNote, /hasn't sent a time zone yet/);
+  assert.deepEqual([b.status.isNew, b.status.rides, b.status.plan], [true, 0, 'empty']);
+  assert.match(b.newRider.why, /no rides yet, empty plan/);
+  assert.ok(b.newRider.interview.some((q) => /Goal/.test(q)) && b.newRider.interview.some((q) => /longest weekday ride/.test(q)));
+  assert.ok(b.newRider.coachDefaults.some((q) => /ramp-test first/.test(q)));
+  assert.match(b.newRider.then, /set_days/);
+  assert.deepEqual([b.load.fitness, b.load.fatigue, b.load.form], [0, 0, 0]);
+  assert.deepEqual(b.lastRides, []);
+  assert.ok(b.todayAndNext7.every((d) => d.plan === null));
+  // and it can build the block: the library is there, and a first week writes and passes the plan check
+  const lib = (await tool(t, 'list_workouts', { source: 'library' })).json;
+  assert.ok(lib.workouts.some((x) => x.id === 'ramp-test') && lib.workouts.some((x) => x.id === 'z2-60'));
+  const w = await tool(t, 'set_days', { days: [{ date: b.today, workout: 'ramp-test', note: 'Easy day before.' }, { date: b.todayAndNext7[2].date, workout: 'z2-60' }] });
+  assert.equal(w.isError, false, w.text);
+  const p = await planOf(a);
+  assert.equal(p.doc.setup, 'new', "the app's first-run setup still shows");
+  assert.equal(p.doc.days[b.today], 'ramp-test');
+});
+
+test('tools: get_rides, get_ride (summary and intervals, no streams), training_load, list_workouts, get_plan, get_notes', async () => {
+  const a = await coachedRider();
+  const rs = (await tool(a.token, 'get_rides', { limit: 2 })).json;
+  assert.deepEqual([rs.total, rs.shown, rs.rides.length], [4, 2, 2]);
+  assert.ok(rs.rides[0] > rs.rides[1], 'newest first');
+  assert.equal((await tool(a.token, 'get_rides', { since: a.day(-2) })).json.total, 2);
+  const one = (await tool(a.token, 'get_ride', { id: a.rides[0].id })).json;
+  assert.equal(one.id, a.rides[0].id);
+  assert.ok(Array.isArray(one.intervals));
+  assert.equal(one.streams, undefined);
+  assert.ok(JSON.stringify(one).length < 20_000);
+  assert.equal((await tool(a.token, 'get_ride', { id: '2020-01-01T0000' })).isError, true);
+  const tl = (await tool(a.token, 'training_load', { days: 14 })).json;
+  assert.equal(tl.series.rows.length, 7, 'from the first ride (6 days ago) to today: no rows before any ride');
+  assert.equal(tl.series.rows.at(-1).date, a.today);
+  assert.equal(tl.weekly.length, 8);
+  assert.deepEqual(Object.keys(tl.timeInZonesMinutes.last28Days), ['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6', 'Z7']);
+  assert.equal(tl.compliance.planDone28.done, 1, 'z2-45 yesterday, ridden as planned');
+  assert.ok(tl.powerCurve90Days['1200s'] > 0);
+  const lw = (await tool(a.token, 'list_workouts')).json;
+  const coach = lw.workouts.find((x) => x.id === 'coach-z2-50');
+  assert.deepEqual([coach.source, coach.minutes, coach.mode], ['coach', 50, 'ERG']);
+  assert.ok(lw.workouts.find((x) => x.id === 'vo2-4x4-108').hard);
+  assert.ok((await tool(a.token, 'list_workouts', { tag: 'vo2' })).json.workouts.every((x) => x.tags.includes('vo2')));
+  const gp = (await tool(a.token, 'get_plan', { from: a.day(-1), to: a.day(3) })).json;
+  assert.equal(gp.days.length, 5);
+  assert.deepEqual(gp.days[0].ridden, ['z2-45']);
+  assert.equal(gp.days[4].plan, 'strength');
+  assert.equal((await tool(a.token, 'get_plan', { from: 'tomorrow' })).isError, true);
+  assert.equal((await tool(a.token, 'get_notes')).text, a.notes);
+});
+
+test('tools: set_days writes, runs the plan check (unknown id, over maxMinutes, bad date) and an undo restores the plan exactly', async () => {
+  const a = await coachedRider();
+  const before = await planOf(a);
+  const unknown = await tool(a.token, 'set_days', { days: [{ date: a.day(5), workout: 'vo2-99x99' }] });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.text, /Plan check failed, nothing was written: plan \d{4}-\d{2}-\d{2}: unknown workout "vo2-99x99"/);
+  const long = await tool(a.token, 'set_days', { days: [{ date: a.day(5), workout: 'z2-90' }] });
+  assert.match(long.text, /z2-90 is 90 min, over the 60-min cap/);
+  for (const bad of [{ date: '2026-02-30', workout: 'z2-60' }, { date: a.day(500), workout: 'z2-60' }, { date: a.day(1), workout: 5 }]) {
+    assert.equal((await tool(a.token, 'set_days', { days: [bad] })).isError, true, JSON.stringify(bad));
+  }
+  assert.deepEqual(await planOf(a), before, 'refused writes change nothing');
+  // a real change: move today's VO2 to tomorrow, rest today, drop today's note, a new optional day
+  const w1 = await tool(a.token, 'set_days', { days: [
+    { date: a.day(0), workout: 'rest', note: null }, { date: a.day(1), workout: 'vo2-4x4-108', note: 'Moved from yesterday.' },
+    { date: a.day(4), workout: 'coach-z2-50', optional: true }, { date: a.day(3), workout: null },
+  ] });
+  assert.equal(w1.isError, false, w1.text);
+  assert.deepEqual(w1.json.replaced, [
+    { date: a.day(0), workout: 'vo2-4x4-108', note: 'Hold the last rep.', optional: false },
+    { date: a.day(1), workout: 'rest', note: null, optional: false },
+    { date: a.day(4), workout: null, note: null, optional: false },
+    { date: a.day(3), workout: 'strength', note: null, optional: false },
+  ]);
+  const mid = (await planOf(a)).doc;
+  assert.deepEqual([mid.days[a.day(0)], mid.days[a.day(1)], mid.days[a.day(4)], mid.days[a.day(3)]], ['rest', 'vo2-4x4-108', 'coach-z2-50', undefined]);
+  assert.ok(mid.optional.includes(a.day(4)));
+  assert.deepEqual(mid.settings, before.doc.settings, 'the app\'s keys are kept');
+  // undo: the replaced days, sent back
+  assert.equal((await tool(a.token, 'set_days', { days: w1.json.replaced })).isError, false);
+  const after = (await planOf(a)).doc;
+  assert.deepEqual({ days: after.days, notes: after.notes, optional: after.optional }, { days: before.doc.days, notes: before.doc.notes, optional: before.doc.optional });
+  assert.deepEqual(after, { ...before.doc }, 'the plan is exactly as before');
+});
+
+test('tools: a write racing an app write keeps both; set_ftp and add_workout return what they replaced; log_change appends', async () => {
+  const a = await coachedRider();
+  const { update } = await import('../src/tools.js');
+  const appWrite = async () => {
+    const cur = await planOf(a);
+    return api('/plan', { jar: a.jar, body: { version: cur.version, doc: { ...cur.doc, settings: { ...cur.doc.settings, riderKg: 71 } } } });
+  };
+  // a tool's write, with the app's settings sync landing between its read and its write (the doc's version moves on)
+  const realDB = w.db;
+  let hooked = false;
+  const racingDb = new Proxy(realDB, {
+    get(t, k) {
+      if (k !== 'prepare') return typeof t[k] === 'function' ? t[k].bind(t) : t[k];
+      return (sql) => {
+        const st = t.prepare(sql);
+        if (!hooked && /^UPDATE docs SET body/.test(sql)) {
+          hooked = true;
+          return { bind: (...args) => ({ first: async () => { assert.equal((await appWrite()).status, 200); return st.bind(...args).first(); } }) };
+        }
+        return st;
+      };
+    },
+  });
+  let applied = 0;
+  const res = await update({ DB: racingDb }, a.id, 'plan', Date.now(), (plan) => {
+    applied++;
+    return { doc: { ...plan, days: { ...plan.days, [a.day(9)]: 'vo2-5x4-110' } }, result: 'done' };
+  });
+  assert.deepEqual(res, { result: 'done' });
+  assert.equal(applied, 2, 'the conflict made the tool apply its change again, on the newer plan');
+  const p = (await planOf(a)).doc;
+  assert.equal(p.days[a.day(9)], 'vo2-5x4-110', "the tool's change");
+  assert.equal(p.settings.riderKg, 71, "the app's change");
+
+  // set_ftp: the old value comes back for an undo
+  const f = await tool(a.token, 'set_ftp', { watts: 241, source: 'ramp test today' });
+  assert.deepEqual(f.json.replaced, { ftp: 230, setAt: '2026-11-01T10:00:00.000Z', source: 'ramp test 2026-11-01' });
+  const fp = (await planOf(a)).doc;
+  assert.deepEqual([fp.ftp, fp.ftpSource], [241, 'ramp test today']);
+  assert.equal((await tool(a.token, 'set_ftp', { watts: 20, source: 'x' })).isError, true);
+  // add_workout: coach- ids only, never a library or Mine id; checked by the workout engine; undo by remove
+  const wk = { id: 'coach-sweetspot-2x20', name: 'Sweet spot 2 x 20', tags: ['threshold'], steps: [{ dur: 600, from: 0.5, to: 0.75 }, { repeat: 2, steps: [{ dur: 1200, power: 0.9 }, { dur: 300, power: 0.55 }] }, { dur: 300, power: 0.5 }] };
+  const add = await tool(a.token, 'add_workout', { workout: wk });
+  assert.equal(add.isError, false, add.text);
+  assert.deepEqual([add.json.saved.minutes, add.json.replaced], [65, null]);
+  assert.match(add.json.undo, /remove: true/);
+  for (const [bad, why] of [[{ ...wk, id: 'z2-60' }, /must start with "coach-"/], [{ ...wk, id: 'coach-x', steps: [] }, /steps/], [{ ...wk, id: 'coach-y', steps: [{ power: 0.9 }] }, /dur/]]) {
+    const r2 = await tool(a.token, 'add_workout', { workout: bad });
+    assert.equal(r2.isError, true, JSON.stringify(bad));
+    assert.match(r2.text, why);
+  }
+  const lib = (await api('/workouts', { jar: a.jar })).body.doc.workouts;
+  assert.deepEqual(lib.map((x) => x.id), ['coach-z2-50', 'coach-sweetspot-2x20'], 'no library id was ever written');
+  const rm = await tool(a.token, 'add_workout', { id: 'coach-sweetspot-2x20', remove: true });
+  assert.equal(rm.isError, false, rm.text);
+  assert.deepEqual((await api('/workouts', { jar: a.jar })).body.doc.workouts.map((x) => x.id), ['coach-z2-50']);
+  assert.equal((await tool(a.token, 'add_workout', { id: 'z2-60', remove: true })).isError, true);
+  // log_change: one dated line under the change log, with the app's name
+  const lg = await tool(a.token, 'log_change', { text: 'Moved VO2 to tomorrow:\nlegs tired.' });
+  assert.match(lg.json.appended, new RegExp(`^- ${a.today}: Moved VO2 to tomorrow: legs tired\\. \\(Claude\\)$`));
+  const notes = (await api('/notes', { jar: a.jar })).body.doc;
+  assert.ok(notes.startsWith(a.notes.trimEnd()));
+  assert.match(notes, /## Change log\n- 2026-11-01: block written\.\n- \d{4}-\d{2}-\d{2}: Moved VO2/);
+});
+
+test('tools: rider A\'s token never reaches rider B; Settings > Account lists apps and Disconnect ends them', async () => {
+  const a = await coachedRider(), b = await coachedRider();
+  // B's ride id through A's token: not found; A's briefing is A's
+  assert.equal((await tool(a.token, 'get_ride', { id: b.rides[0].id })).isError, a.rides[0].id !== b.rides[0].id);
+  await tool(b.token, 'set_days', { days: [{ date: b.day(10), workout: 'z2-60' }] });
+  assert.equal((await planOf(a)).doc.days[a.day(10)], undefined);
+  await tool(a.token, 'log_change', { text: 'A only' });
+  assert.doesNotMatch((await api('/notes', { jar: b.jar })).body.doc, /A only/);
+  // the list in Settings > Account, by name
+  const list = await api('/connections', { jar: a.jar });
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.body.connections.map((c) => c.name), ['Claude']);
+  const id = list.body.connections[0].id;
+  assert.equal((await api('/connections', {})).status, 401);
+  // B can't disconnect A's app; a cross-origin disconnect is refused
+  assert.equal((await api('/connections/disconnect', { jar: b.jar, body: { id } })).status, 404);
+  assert.equal((await api('/connections/disconnect', { jar: a.jar, body: { id }, origin: 'https://evil.example' })).status, 403);
+  assert.equal((await tool(a.token, 'get_notes')).isError, false);
+  assert.deepEqual((await api('/connections/disconnect', { jar: a.jar, body: { id } })).body, { ok: true });
+  assert.equal((await mcp(a.token, 'tools/list')).status, 401, 'the token ends at once');
+  assert.equal((await tokenCall({ grant_type: 'refresh_token', refresh_token: a.conn.refresh_token, client_id: a.conn.client.client_id })).body.error, 'invalid_grant');
+  assert.deepEqual((await api('/connections', { jar: a.jar })).body.connections, []);
+  assert.equal((await mcp(b.token, 'tools/list')).status, 200, "B's app still works");
+});
+
+test('tools: a paused rider\'s token is refused (and refresh); a deleted rider\'s tokens are gone and B keeps everything', async () => {
+  const a = await coachedRider(), b = await coachedRider();
+  const boss = await account('admin');
+  assert.equal((await admin('riders/pause', { jar: boss.jar, body: { id: a.id } })).status, 200);
+  assert.equal((await mcp(a.token, 'tools/list')).status, 401);
+  assert.equal((await tokenCall({ grant_type: 'refresh_token', refresh_token: a.conn.refresh_token, client_id: a.conn.client.client_id })).body.error, 'invalid_grant');
+  assert.equal((await admin('riders/resume', { jar: boss.jar, body: { id: a.id } })).status, 200);
+  assert.equal((await mcp(a.token, 'tools/list')).status, 200, 'resumed: the connection works again');
+  // delete A: every token, code, grant and count goes; B's stay and work
+  await tool(a.token, 'get_notes');
+  await tool(b.token, 'get_notes');
+  const count = async (uid) => Object.fromEntries(await Promise.all(['oauth_tokens', 'oauth_codes', 'oauth_grants', 'mcp_usage'].map(async (t) => [t, (await w.db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE user_id = ?1`).bind(uid).first()).n])));
+  const bBefore = await count(b.id);
+  assert.ok(bBefore.oauth_tokens >= 2 && bBefore.oauth_grants === 1 && bBefore.mcp_usage === 1);
+  assert.equal((await admin('riders/delete', { jar: boss.jar, body: { id: a.id, email: a.email } })).status, 200, 'the admin\'s Delete (pausing ended A\'s own sessions)');
+  assert.deepEqual(await count(a.id), { oauth_tokens: 0, oauth_codes: 0, oauth_grants: 0, mcp_usage: 0 });
+  assert.equal((await mcp(a.token, 'tools/list')).status, 401);
+  assert.deepEqual(await count(b.id), bBefore);
+  assert.equal((await tool(b.token, 'get_briefing')).isError, false);
+});
+
+test('tools: the daily cap of 500 calls answers plainly; it counts only tool calls', async () => {
+  const a = await coachedRider();
+  const day = new Date().toISOString().slice(0, 10);
+  await w.db.prepare('INSERT INTO mcp_usage (user_id, day, calls) VALUES (?1, ?2, 499) ON CONFLICT (user_id, day) DO UPDATE SET calls = 499').bind(a.id, day).run();
+  assert.equal((await tool(a.token, 'get_notes')).isError, false, 'the 500th call works');
+  await mcp(a.token, 'tools/list');
+  const over = await tool(a.token, 'get_notes');
+  assert.equal(over.isError, true);
+  assert.match(over.text, /daily limit of 500 tool calls is used up for today/);
+  assert.equal((await w.db.prepare('SELECT calls FROM mcp_usage WHERE user_id = ?1 AND day = ?2').bind(a.id, day).first()).calls, 501, 'tools/list did not count');
+});
+
+test('tools: get_briefing and set_days stay well under 50 D1 queries, and the briefing is cheap on CPU with a year of rides', async (t) => {
+  const a = await coachedRider();
+  const c = countQueries(w.db);
+  const env = { ...TEST_ENV, DB: c.db, RIDES: await w.mf.getR2Bucket('RIDES'), ASSETS: { fetch: (req) => w.request(new URL(req.url).pathname) } };
+  const { mcpApi } = await import('../src/mcp.js');
+  const call = async (name, args) => {
+    const res = await mcpApi(new Request(MCP, { method: 'POST', headers: { authorization: `Bearer ${a.token}`, 'content-type': 'application/json', 'mcp-protocol-version': '2025-06-18' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }), env);
+    const j = await res.json();
+    assert.equal(j.result.isError, false, JSON.stringify(j));
+    return c.take();
+  };
+  const seen = [];
+  for (const [name, args] of [['get_briefing', {}], ['training_load', {}], ['set_days', { days: [{ date: a.day(12), workout: 'z2-60' }] }], ['log_change', { text: 'x' }], ['get_ride', { id: a.rides[0].id }]]) {
+    const q = await call(name, args);
+    seen.push(`${name} ${q}`);
+    assert.ok(q <= 10, `${name}: ${q} queries`);
+  }
+  t.diagnostic(`D1 queries per tool call (token check and count included): ${seen.join(', ')}`);
+  // CPU: the briefing over a year of rides (365 summaries) and a plan of 200 days
+  const { briefing, buildLibrary } = await import('../src/coach.js');
+  const lib = JSON.parse(fs.readFileSync(new URL('../.site/workouts/library.json', import.meta.url), 'utf8')).workouts;
+  const rides = Array.from({ length: 365 }, (_, i) => ({ ...a.rides[i % 4], id: `${new Date(Date.UTC(2025, 11, 1) + i * 864e5).toISOString().slice(0, 10)}T0700` }));
+  const plan = { ...a.plan, days: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [new Date(Date.UTC(2026, 5, 1) + i * 864e5).toISOString().slice(0, 10), 'z2-60'])) };
+  const summaries = rides.map((r) => JSON.stringify(r));
+  const cpu = cpuMs(() => briefing({ plan, notes: a.notes, rides: summaries.map((s) => JSON.parse(s)), lib: buildLibrary(lib, [], []), now: Date.now() }));
+  t.diagnostic(`get_briefing, a year of rides: ${cpu.median.toFixed(2)} ms (cold ${cpu.cold.toFixed(2)})`);
+  assert.ok(cpu.low < 6, `briefing: ${cpu.low} ms`);
+});
+
+test('app client: connections and disconnectApp against the Worker (Settings > Account), as test/fake-api.mjs answers', async () => {
+  const a = await coachedRider();
+  const s = appClient(a.jar);
+  const list = await s.connections();
+  assert.deepEqual(list.map((c) => c.name), ['Claude']);
+  assert.ok(list[0].connectedAt > 0);
+  assert.equal(list[0].usedAt, null, 'not used yet');
+  await tool(a.token, 'get_notes');
+  assert.ok((await s.connections())[0].usedAt > 0, 'a tool call marks it used');
+  assert.deepEqual(await s.disconnectApp(list[0].id), { ok: true });
+  assert.equal(await s.disconnectApp(list[0].id), null, 'already gone: 404, read as nothing there');
+  assert.deepEqual(await s.connections(), []);
+  await assert.rejects(s.disconnectApp('not an id'), (e) => e.status === 400);
+});

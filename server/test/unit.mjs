@@ -121,7 +121,7 @@ test('the root signed out is the public home page: what Rodillo is, sign-in, Goo
 
 test('nothing written for Agustín has an em dash', async () => {
   const fs = await import('node:fs');
-  const files = ['public/join.html', 'public/join-messages.js', 'public/join.js', 'public/admin.js', 'public/admin-view.js', 'public/admin.css', 'public/signin.js', 'public/signin-view.js', 'src/auth.js', 'src/index.js', 'src/invites.js', 'src/admin.js', 'src/pages.js', 'tools/site.mjs', 'migrations/0004_roles.sql', 'README.md'];
+  const files = ['public/join.html', 'public/join-messages.js', 'public/join.js', 'public/admin.js', 'public/admin-view.js', 'public/admin.css', 'public/signin.js', 'public/signin-view.js', 'src/auth.js', 'src/index.js', 'src/invites.js', 'src/admin.js', 'src/pages.js', 'tools/site.mjs', 'migrations/0004_roles.sql', 'README.md', 'src/oauth.js', 'src/mcp.js', 'src/tools.js', 'src/coach.js', 'public/consent.js', 'migrations/0008_oauth_mcp.sql', 'API.md'];
   for (const f of files) assert.ok(!fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').includes(String.fromCharCode(0x2014)), f);
 });
 
@@ -432,4 +432,119 @@ test('/admin riders: the line under a name, the buttons, the count, the typed em
   assert.match(riderError('confirm'), /email doesn't match/);
   assert.match(riderError('not_found', 404), /gone/);
   assert.match(errorText('not_found', 404), /Something went wrong \(404\)/, 'invites keep their own words');
+});
+
+// ------------------------------------------------------------------ the MCP server (launch session 8): pure parts
+
+test('today in the rider\'s time zone: Santiago and Austin around midnight, and the Austin fallback', async () => {
+  const { dayIn, riderTz, briefing, buildLibrary, FALLBACK_TZ } = await import('../src/coach.js');
+  // Dec 2, 02:30 UTC: Austin (UTC-6) is Dec 1, 20:30; Santiago (summer time, UTC-3) is Dec 1, 23:30
+  const a = Date.UTC(2026, 11, 2, 2, 30), b = Date.UTC(2026, 11, 2, 3, 30), c = Date.UTC(2026, 11, 2, 6, 30);
+  assert.deepEqual([dayIn(a, 'America/Chicago'), dayIn(a, 'America/Santiago')], ['2026-12-01', '2026-12-01']);
+  // an hour later Santiago is past midnight (00:30 Dec 2), Austin is not (21:30 Dec 1)
+  assert.deepEqual([dayIn(b, 'America/Chicago'), dayIn(b, 'America/Santiago')], ['2026-12-01', '2026-12-02']);
+  // 06:30 UTC: Austin 00:30 Dec 2
+  assert.equal(dayIn(c, 'America/Chicago'), '2026-12-02');
+  // the same just before midnight in winter (Chile: UTC-4 in July; Austin: UTC-5)
+  assert.equal(dayIn(Date.UTC(2026, 6, 1, 3, 59), 'America/Santiago'), '2026-06-30');
+  assert.equal(dayIn(Date.UTC(2026, 6, 1, 4, 0), 'America/Santiago'), '2026-07-01');
+  assert.equal(dayIn(Date.UTC(2026, 6, 1, 4, 59), 'America/Chicago'), '2026-06-30');
+  assert.deepEqual(riderTz({ settings: { timeZone: 'America/Santiago' } }), { tz: 'America/Santiago', fallback: false });
+  assert.deepEqual(riderTz({ settings: { timeZone: 'Mars/Olympus' } }), { tz: FALLBACK_TZ, fallback: true });
+  assert.deepEqual(riderTz(null), { tz: 'America/Chicago', fallback: true });
+  const plan = (tz) => ({ days: { '2026-12-01': 'rest', '2026-12-02': 'z2-60' }, settings: tz ? { timeZone: tz } : {} });
+  const lib = buildLibrary([{ id: 'z2-60', name: 'Zone 2, 60 min', tags: ['z2'], steps: [{ dur: 3600, power: 0.65 }] }]);
+  const santiago = briefing({ plan: plan('America/Santiago'), notes: '', rides: [], lib, now: b });
+  const austin = briefing({ plan: plan('America/Chicago'), notes: '', rides: [], lib, now: b });
+  assert.deepEqual([santiago.today, santiago.todayAndNext7[0].plan.id], ['2026-12-02', 'z2-60']);
+  assert.deepEqual([austin.today, austin.todayAndNext7[0].plan], ['2026-12-01', 'rest']);
+  const none = briefing({ plan: plan(null), notes: '', rides: [], lib, now: b });
+  assert.equal(none.today, '2026-12-01');
+  assert.match(none.timeZoneNote, /America\/Chicago/);
+});
+
+test('coach notes: the briefing quotes rules, goal, the current block and the last change-log lines; log lines land in the log', async () => {
+  const { notesDigest, appendLog } = await import('../src/coach.js');
+  const notes = '# Training program\n\n## Their rules\n- Tue, Thu, Sat.\n\n## Coach defaults\n- 2 hard a week.\n\n## The block\nBlock 1\n\n# Block 2\n\n## Their rules\n- Mon, Wed.\n\n## The block\nBlock 2, Dec\n\n## Change log\n- a\n- b\n- c\n- d\n- e\n- f\n';
+  const d = notesDigest(notes);
+  assert.equal(d.rules, '- Mon, Wed.', 'the latest block\'s rules');
+  assert.match(d.block, /Block 2, Dec/);
+  assert.deepEqual(d.recentChanges, ['b', 'c', 'd', 'e', 'f']);
+  assert.ok(d.otherSections.includes('Coach defaults'));
+  assert.equal(notesDigest('').rules, null);
+  const one = appendLog(notes, '2026-12-01', 'Moved VO2.');
+  assert.equal(one.line, '- 2026-12-01: Moved VO2.');
+  assert.ok(one.notes.endsWith('- f\n- 2026-12-01: Moved VO2.\n'));
+  const fresh = appendLog('', '2026-12-01', 'First block written.');
+  assert.equal(fresh.notes, '## Change log\n- 2026-12-01: First block written.\n');
+  // a log that isn't the last section: the line goes at the end of the log, before the next heading
+  const mid = appendLog('## Change log\n- old\n\n## Their rules\n- x\n', '2026-12-01', 'new');
+  assert.equal(mid.notes, '## Change log\n- old\n- 2026-12-01: new\n\n## Their rules\n- x\n');
+});
+
+test('set_days: input checks, the change applied, and what it replaced puts the plan back exactly', async () => {
+  const { checkDays, applyDays } = await import('../src/coach.js');
+  const today = '2026-12-01';
+  assert.match(checkDays([], today), /a list/);
+  assert.match(checkDays([{ date: '2026-02-29', workout: 'z2-60' }], today), /real calendar day/);
+  assert.match(checkDays([{ date: '2028-06-01', workout: 'z2-60' }], today), /out of range/);
+  assert.match(checkDays([{ date: '2026-12-02', workout: 'a' }, { date: '2026-12-02', workout: 'b' }], today), /twice/);
+  assert.match(checkDays([{ date: '2026-12-02', workout: '' }], today), /workout/);
+  assert.equal(checkDays([{ date: '2026-12-02', workout: null, note: null, optional: false }], today), null);
+  const plan = { name: 'P', days: { '2026-12-02': 'z2-60', '2026-12-03': 'rest' }, notes: { '2026-12-02': 'n' }, optional: ['2026-12-03'], settings: { a: 1 }, ftp: 200 };
+  const change = [{ date: '2026-12-02', workout: 'vo2-4x4-108', note: null }, { date: '2026-12-03', workout: null, optional: false }, { date: '2026-12-04', workout: 'z2-45', note: 'new', optional: true }];
+  const r = applyDays(plan, change);
+  assert.deepEqual(r.plan.days, { '2026-12-02': 'vo2-4x4-108', '2026-12-04': 'z2-45' });
+  assert.deepEqual(r.plan.notes, { '2026-12-04': 'new' });
+  assert.deepEqual(r.plan.optional, ['2026-12-04']);
+  assert.deepEqual(plan.days['2026-12-02'], 'z2-60', 'the input plan is not changed');
+  const back = applyDays(r.plan, r.replaced).plan;
+  assert.deepEqual(back, plan);
+});
+
+test('OAuth pure checks: redirect URIs (loopback any port), resource indicator, registration, client metadata documents', async () => {
+  const o = await import('../src/oauth.js');
+  assert.equal(o.badRedirect('https://claude.ai/api/mcp/auth_callback'), null);
+  assert.equal(o.badRedirect('http://127.0.0.1:3000/cb'), null);
+  for (const bad of ['http://evil.example/cb', 'claude://x', 'https://a.example/#f', 'https://u:p@a.example/', 'nope']) assert.ok(o.badRedirect(bad), bad);
+  assert.ok(o.redirectAllowed('http://localhost:61234/callback', ['http://localhost/callback']));
+  assert.ok(o.redirectAllowed('http://127.0.0.1:5/callback', ['http://127.0.0.1/callback']));
+  assert.ok(!o.redirectAllowed('http://localhost:61234/other', ['http://localhost/callback']));
+  assert.ok(!o.redirectAllowed('https://claude.ai:8443/api/mcp/auth_callback', ['https://claude.ai/api/mcp/auth_callback']), 'https: exactly');
+  assert.ok(o.redirectAllowed('https://claude.ai/api/mcp/auth_callback', ['https://claude.ai/api/mcp/auth_callback']));
+  const can = 'https://rodillo.app/mcp';
+  for (const ok of [null, '', can, 'https://RODILLO.app/mcp', 'https://rodillo.app/mcp/']) assert.equal(o.resourceFor(ok, can), can, String(ok));
+  for (const no of ['https://rodillo.app/', 'https://other.example/mcp', 'https://rodillo.app/mcp?x=1', 'not a url']) assert.equal(o.resourceFor(no, can), null, no);
+  assert.equal(o.grantedScope('openid email rodillo'), 'rodillo');
+  assert.equal(o.grantedScope('rodillo offline_access'), 'rodillo offline_access');
+  assert.equal(o.checkRegistration({ redirect_uris: ['https://x.example/cb'], grant_types: ['client_credentials'] }).error, 'invalid_client_metadata');
+  assert.equal(o.checkRegistration({ redirect_uris: ['https://x.example/cb'], token_endpoint_auth_method: 'private_key_jwt' }).error, 'invalid_client_metadata');
+  assert.equal(o.checkRegistration({ redirect_uris: ['https://x.example/cb'] }).ok.method, 'client_secret_basic');
+  assert.ok(o.isCimdId('https://claude.ai/oauth/mcp-oauth-client-metadata'));
+  for (const no of ['https://claude.ai/', 'http://claude.ai/x', 'https://10.0.0.1/x.json', 'https://localhost/x.json', 'https://a.example:8443/x', 'rdc_abc']) assert.ok(!o.isCimdId(no), no);
+  const url = 'https://chatgpt.com/oauth/client.json';
+  assert.equal(o.checkCimd({ client_id: url, client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'] }, url), null);
+  assert.match(o.checkCimd({ client_id: 'https://x.example/y.json', client_name: 'X', redirect_uris: ['https://x.example/cb'] }, url), /exactly/);
+  assert.match(o.checkCimd({ client_id: url, client_name: 'X', redirect_uris: ['https://x/cb'], token_endpoint_auth_method: 'private_key_jwt' }, url), /public clients/);
+  assert.equal(await o.s256('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'), 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', 'RFC 7636 appendix B');
+  assert.equal(o.backTo('https://a.example/cb?x=1', { code: 'c', state: null, iss: 'https://rodillo.app' }), 'https://a.example/cb?x=1&code=c&iss=https%3A%2F%2Frodillo.app');
+});
+
+test('MCP pure checks: protocol eras and header validation, the Origin rule, instructions short and generic', async () => {
+  const m = await import('../src/mcp.js');
+  const h = (o) => new Headers(o);
+  assert.deepEqual(m.eraOf({ method: 'initialize', id: 1, params: { protocolVersion: '2025-06-18' } }, h({})), { era: 'legacy', version: '2025-03-26' });
+  assert.deepEqual(m.eraOf({ method: 'tools/list', id: 1 }, h({ 'mcp-protocol-version': '2025-11-25' })), { era: 'legacy', version: '2025-11-25' });
+  assert.equal(m.eraOf({ method: 'tools/list', id: 1 }, h({ 'mcp-protocol-version': '2030-01-01' })).error.error.code, -32022);
+  const meta = { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } };
+  const ok = h({ 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'get_briefing' });
+  assert.deepEqual(m.eraOf({ method: 'tools/call', id: 1, params: { name: 'get_briefing', ...meta } }, ok), { era: 'modern', version: '2026-07-28' });
+  assert.equal(m.eraOf({ method: 'tools/call', id: 1, params: { name: 'set_days', ...meta } }, ok).error.error.code, -32020);
+  assert.equal(m.eraOf({ method: 'tools/list', id: 1, params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2027-01-01' } } }, h({})).error.error.code, -32022);
+  assert.equal(m.headerValue('=?base64?SGVsbG8sIOS4lueVjA==?='), 'Hello, 世界');
+  for (const yes of [null, 'https://claude.ai', 'http://localhost:6274']) assert.ok(m.originOk(yes), String(yes));
+  for (const no of ['null', 'http://evil.example', 'file://x']) assert.ok(!m.originOk(no), no);
+  assert.ok(m.INSTRUCTIONS.length < 1500, `${m.INSTRUCTIONS.length} characters`);
+  assert.doesNotMatch(m.INSTRUCTIONS, /Claude|ChatGPT|Gemini/);
+  for (const want of [/get_briefing first/, /never present one as their rule/, /log_change/, /wait for the rider's yes/, /new rider/i]) assert.match(m.INSTRUCTIONS, want);
 });

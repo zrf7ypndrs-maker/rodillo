@@ -14,6 +14,9 @@
 //   GET /, /index.html  the app's HTML for a signed-in rider, the sign-in page for everyone else (APP_PAGES: these
 //                       reach the Worker first, wrangler.toml run_worker_first; one Worker request per visit)
 //   /join, /privacy     public: reach the Worker first only to be sent to rodillo.app from another address (PUBLIC_PAGES)
+//   /mcp                the MCP server for a rider's own AI assistant, bearer tokens only (src/mcp.js, launch session 8)
+//   /.well-known/oauth-*, /oauth/*  its OAuth authorization server: metadata, registration, the consent page, tokens
+//                       (src/oauth.js). /api/connections lists and disconnects connected AI apps (src/data.js)
 //   everything else     static files, served before the Worker runs: the app (copied in at build time by
 //                       tools/site.mjs, stamped) with /join and the admin scripts from public/ on top
 //
@@ -28,6 +31,8 @@ import { adminApi, whoIs } from './admin.js';
 import { DATA_PATH, dataApi } from './data.js';
 import { APP_PAGES, PAGE_HEADERS, adminPage, canonicalUrl, notAllowedPage, pausedPage, signInPage } from './pages.js';
 import { activeSession } from './riders.js';
+import { OAUTH_PATH, oauthApi } from './oauth.js';
+import { mcpApi } from './mcp.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 
@@ -66,6 +71,9 @@ export default {
     if (path === '/api/health') return json({ ok: true, missing: missingSecrets(env) });
     if (path.startsWith('/api/') && missingSecrets(env).length) return json({ error: 'not_configured', missing: missingSecrets(env) }, 503);
     if (path.startsWith('/api/auth/')) return getAuth(env).handler(req);
+    // launch session 8: the MCP server and its OAuth (src/mcp.js, src/oauth.js)
+    if (path === '/mcp' || path === '/mcp/') return missingSecrets(env).length ? json({ error: 'not_configured' }, 503) : mcpApi(req, env);
+    if (OAUTH_PATH.test(path)) return missingSecrets(env).length ? json({ error: 'not_configured' }, 503) : oauthApi(req, env, { getSession: sessionOf(env) });
     if (path.startsWith('/api/admin/')) return adminApi(req, env, { getSession: sessionOf(env) });
     if (DATA_PATH.test(path)) return dataApi(req, env, { getSession: sessionOf(env) });
     if (path === '/admin' || path === '/admin/') {

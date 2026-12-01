@@ -54,8 +54,12 @@ const b64url = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 /** Fake Google: authorization codes the test hands out map to profiles; /token answers with an id_token. */
 export function fakeGoogle() {
   const codes = new Map();
+  /** Other hosts the Worker may fetch (launch session 8: client metadata documents): URL -> [status, body] */
+  const pages = new Map();
   let n = 0;
   return {
+    /** Serve a page on the fake network. @param {string} url @param {unknown} body @param {number} [status] */
+    serve(url, body, status = 200) { pages.set(url, [status, typeof body === 'string' ? body : JSON.stringify(body)]); },
     /** @param {{ sub: string, email: string, name?: string, email_verified?: boolean }} profile */
     issue(profile) {
       const code = `fake-code-${++n}`;
@@ -79,6 +83,7 @@ export function fakeGoogle() {
         })}.sig`;
         return Response.json({ access_token: `at-${p.sub}`, refresh_token: `rt-${p.sub}`, id_token: idToken, expires_in: 3599, token_type: 'Bearer', scope: 'openid email profile' });
       }
+      if (pages.has(req.url)) { const [status, body] = pages.get(req.url); return new Response(body, { status, headers: { 'content-type': 'application/json' } }); }
       return new Response(`fake network: no route for ${req.url}`, { status: 599 });
     },
   };
@@ -166,5 +171,5 @@ export async function startWorker({ secrets = true } = {}) {
     return { ...end, session, jar, authorizeUrl: start.url };
   }
 
-  return { mf, db, request, startGoogle, finishGoogle, signIn, dispose: () => mf.dispose() };
+  return { mf, db, request, startGoogle, finishGoogle, signIn, serve: google.serve, dispose: () => mf.dispose() };
 }

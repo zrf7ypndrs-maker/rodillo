@@ -1,4 +1,4 @@
-# rodillo-api: the data API (launch sessions 3, 4 and 7)
+# rodillo-api: the data API (launch sessions 3, 4, 7 and 8)
 
 Part 1 is what the app read and wrote in rodillo-data before the switch, taken from the code on `launch` (c28bf1f);
 the github.io app on `main` still works this way until the cutover. Part 2 is the API that replaces it, one endpoint
@@ -103,6 +103,8 @@ sends the session cookie and needs no CORS. JSON in and out, `cache-control: no-
 | `POST /api/garage/<model>` | `{ image }`: the WebP file, base64 (at most `limits.photoBytes` bytes) | `{ ok: true, bytes }` |
 | `GET /api/import/rides` | | admin only (session 7): `{ prints: { <ride id>: fingerprint \| null } }`, every ride of this account; 403 `admin_only` for a rider |
 | `POST /api/import/rides` | `{ rides: RideDoc[], prints: string[] }` (one SHA-256 hex per ride) | admin only: a save like `/api/rides/save` that keeps each ride's fingerprint; the index |
+| `GET /api/connections` | | session 8: `{ connections: [{ id, name, connectedAt, usedAt }] }`, the AI apps connected through `/mcp` (`MCP.md`), newest first |
+| `POST /api/connections/disconnect` | `{ id }` | `{ ok: true }`: the connection and its tokens are gone at once; another rider's id (or one already gone) is 404 |
 | `POST /api/account/delete` | `{ confirm: 'DELETE' }` | `{ ok: true, objects }`: everything of this rider's is gone (session 6, `deleteRider()`); 400 `confirm` without the word, 403 `admin_account` for the admin |
 
 `limits` (also in the 413 answers): `{ rideBytes, batchBytes, batchRides, deleteIds, docBytes, notesBytes, photoBytes }`.
@@ -208,6 +210,8 @@ Path to endpoint: `coach/plan.json` plan, `coach/workouts.json` workouts, `worko
 - D1 `docs`: primary key (user_id, name), name one of plan, workouts, mine, notes; `body` JSON text; `version`.
 - R2 `rodillo-rides`: `<user id>/rides/<id>.json`, the ride file with the server's summary.
 - R2 `rodillo-rides`: `<user id>/garage/<model>.webp`, the rider's bike photos (session 4).
+- D1 `oauth_clients`, `oauth_grants`, `oauth_codes`, `oauth_tokens`, `mcp_usage` (session 8, 0008): the MCP server's OAuth
+  and the daily tool-call count. Tokens, codes and secrets only as SHA-256. Rider rows go in `deleteSql()`. See `MCP.md`.
 - 0005 replaces 0003's empty first-draft tables: ride ids are only unique per rider (two riders can start a ride
   in the same minute), so the key is (user_id, id); one rides row per ride means one write per save; settings live in
   the plan, so a separate settings table would split one version in two.

@@ -121,3 +121,8 @@ main.landing { max-width: 560px; padding-top: 7vh; }
   .landing .card { padding: 26px 24px 22px; }
 }
 .app-icon { box-shadow: 0 0 0 1px var(--rule); }
+/* connecting an AI app (launch session 8, src/oauth.js consent pages) */
+.consent-list { margin: -6px 0 16px; padding-left: 20px; color: var(--muted); font-size: 15px; line-height: 1.5; }
+.consent-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.consent-actions button { width: 100%; }
+.warn-note { background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 10px 12px; font-size: 15px; }

@@ -32,6 +32,7 @@ export function buildSite(stamp = new Date().toISOString().replace(/\D/g, '').sl
     if (!fs.existsSync(from)) throw new Error(`app file missing: ${f}`);
     fs.cpSync(from, path.join(SITE, f), { recursive: true });
   }
+  writeLibrary(SITE);
   const r = spawnSync(process.execPath, [path.join(repo, 'tools', 'stamp.mjs'), stamp], { env: { ...process.env, STAMP_ROOT: SITE }, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`stamp failed:\n${r.stdout}${r.stderr}`);
   checkStamp(SITE, stamp);
@@ -48,6 +49,19 @@ export function buildSite(stamp = new Date().toISOString().replace(/\D/g, '').sl
     if (fs.existsSync(path.join(SITE, taken))) throw new Error(`${taken} is the Worker's own path: no static file may use it`);
   }
   return stamp;
+}
+
+/**
+ * workouts/library.json: every public workout (workouts/index.json's files) in one file, for the MCP tools (launch
+ * session 8, src/tools.js publicLibrary): one static read per isolate instead of one per workout. Public data only.
+ * @param {string} dir the site
+ */
+export function writeLibrary(dir) {
+  const wdir = path.join(dir, 'workouts');
+  const files = JSON.parse(fs.readFileSync(path.join(wdir, 'index.json'), 'utf8')).workouts;
+  const workouts = files.map((f) => JSON.parse(fs.readFileSync(path.join(wdir, f), 'utf8')));
+  fs.writeFileSync(path.join(wdir, 'library.json'), JSON.stringify({ version: 1, workouts }));
+  return workouts.length;
 }
 
 /**

@@ -13,6 +13,8 @@
 //   POST /api/garage/<model> { image }   base64 WebP, at most LIMITS.photoBytes -> { ok, bytes }
 //   GET  /api/import/rides               admin only: { prints: { <ride id>: fingerprint | null } } (launch session 7)
 //   POST /api/import/rides  { rides, prints }  admin only: a save that keeps each ride's import fingerprint -> index
+//   GET  /api/connections                { connections: [{ id, name, connectedAt, usedAt }] }: AI apps connected (session 8)
+//   POST /api/connections/disconnect { id }  -> { ok } (the app's tokens end at once); another rider's id is 404
 //
 // Every D1 query carries user_id = the session's user, every R2 key starts with it. Writes are same-origin JSON
 // POSTs (refuseRequest), refused before the session is looked at. Bodies are read with a byte limit before parsing.
@@ -20,6 +22,7 @@ import { refuseRequest } from './admin.js';
 import { LIMITS } from './limits.js';
 import { RIDE_ID, prepareRides } from './summary.js';
 import { deleteRider } from './riders.js';
+import { disconnect, listConnections } from './oauth.js';
 
 /** @typedef {import('./auth.js').Env} Env */
 /** @typedef {import('./types.js').DocName} DocName */
@@ -31,7 +34,7 @@ import { deleteRider } from './riders.js';
 const DOC_PATHS = { '/api/plan': 'plan', '/api/workouts': 'workouts', '/api/mine': 'mine', '/api/notes': 'notes' };
 
 /** Paths this module answers (src/index.js sends them here). */
-export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes|account\/delete|import\/rides)$/;
+export const DATA_PATH = /^\/api\/(me|rides(\/[^/]*)?|garage\/[^/]*|plan|workouts|mine|notes|account\/delete|import\/rides|connections(\/disconnect)?)$/;
 
 /** A bike model id (js/engine/garage.js BIKE_MODELS keys, e.g. canyon-lux-trail-cf-7): the R2 key's last part. */
 export const MODEL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -49,6 +52,8 @@ export function routeOf(method, path) {
   else if (path === '/api/rides') r = { op: 'index', kind: 'read' };
   else if (path === '/api/rides/save') r = { op: 'save', kind: 'write' };
   else if (path === '/api/rides/delete') r = { op: 'delete', kind: 'write' };
+  else if (path === '/api/connections') r = { op: 'connections', kind: 'read' };
+  else if (path === '/api/connections/disconnect') r = { op: 'disconnect', kind: 'write' };
   else if (path === '/api/import/rides') r = method === 'POST' ? { op: 'importRides', kind: 'write' } : { op: 'importPrints', kind: 'read' };
   else if (path.startsWith('/api/rides/')) {
     let id = '';
@@ -287,6 +292,18 @@ async function importPrints(env, uid) {
 }
 
 /**
+ * Disconnect an AI app (Settings > Account, launch session 8): the connection and its tokens go at once.
+ * @param {Request} req @param {Env} env @param {string} uid
+ */
+async function disconnectApp(req, env, uid) {
+  const text = await readBody(req, 1024);
+  let id;
+  try { id = JSON.parse(text ?? '')?.id; } catch { id = null; }
+  if (typeof id !== 'string' || !/^rdg_[A-Za-z0-9_-]{1,40}$/.test(id)) return json({ error: 'bad_request', why: 'id: a connection id from GET /api/connections' }, 400);
+  return (await disconnect(env, uid, id)) ? json({ ok: true }) : json({ error: 'not_found' }, 404);
+}
+
+/**
  * Handles the data paths (DATA_PATH). The caller has already made sure the secrets exist.
  * @param {Request} req @param {Env} env
  * @param {{ getSession: GetSession, now?: () => number }} deps
@@ -325,6 +342,8 @@ export async function dataApi(req, env, { getSession, now = Date.now }) {
     case 'deleteAccount': return deleteAccount(req, env, uid);
     case 'importPrints': return importPrints(env, uid);
     case 'importRides': return saveRides(req, env, uid, now(), true);
+    case 'connections': return json({ connections: await listConnections(env, uid) });
+    case 'disconnect': return disconnectApp(req, env, uid);
     default: return putDoc(req, env, uid, route.name, now());
   }
 }
