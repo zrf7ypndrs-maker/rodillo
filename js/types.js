@@ -177,9 +177,15 @@
  */
 
 /**
+ * @typedef {string | string[]} PlanDay A plan day (launch session 9): one entry (a workout id, 'rest' or 'strength'),
+ *   or a list of entries when the day holds more than one session. Writers write a list only for 2 or more; read it
+ *   only through js/planday.js dayEntries().
+ */
+
+/**
  * @typedef {object} Plan
  * @property {string} [name]
- * @property {Record<string, string>} [days] Day key -> workout id, 'rest' or 'strength'.
+ * @property {Record<string, PlanDay>} [days] Day key -> one entry, or a list of 2 to 3 (js/planday.js reads both).
  * @property {Record<string, string>} [notes] Day key -> coach note.
  * @property {string[]} [optional] Day keys that are optional.
  * @property {Record<string, DailyDecision>} [daily]
