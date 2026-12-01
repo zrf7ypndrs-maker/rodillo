@@ -9,6 +9,7 @@
 // The DOM part (renderLibrary, setWoKind, the detail slider) gets app.js state and hooks through initLibrary().
 // Never import app.js from here.
 import { DEFAULT_SETTINGS } from './engine/session.js';
+import { dayHas } from './planday.js';
 import { gearList, resolveDrivetrain } from './engine/drivetrain.js';
 import { TRAINERS, steepestGrade } from './engine/trainers.js';
 import { flatten, totalDuration, estimateTSS, isTrack } from './engine/workout.js';
@@ -216,7 +217,7 @@ export function woFacts(w, v) {
   const main = workSummary(w, v.prof.ftp);
   if (main) out.push(`<div class="f"><span class="fl">Main set</span><span class="fv">${main}</span></div>`);
   const today = v.today;
-  const next = Object.keys(v.plan?.days || {}).sort().find((k) => k >= today && v.plan.days[k] === w.id);
+  const next = Object.keys(v.plan?.days || {}).sort().find((k) => k >= today && dayHas(v.plan.days[k], w.id));
   if (next) {
     const when = next === today ? 'Today' : dayDate(next).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
     out.push(`<div class="f"><span class="fl">In the plan</span><span class="fv">${when}</span></div>`);

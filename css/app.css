@@ -996,6 +996,23 @@ html:has(#home.active) #log-body { background: var(--sheet); border-radius: 14px
 .hero-done .ck { color: var(--good); font-weight: 900; }
 .hero-done-see { margin-left: 6px; padding: 3px 12px; font-size: 13px; font-weight: 650; color: var(--ink); border-color: var(--rule); }
 .hero-done-see:hover { border-color: var(--ink); background: rgba(127, 127, 127, .14); }
+/* a day with several sessions (launch session 9): the other entries under the hero, each a sheet row (reads on any
+   dome color and on the done sheet), a dot in its zone color, its own Start or Done + See ride; strength a plain row */
+.hero-more { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.hm-head { font-size: 13px; font-weight: 700; letter-spacing: .02em; color: color-mix(in oklab, var(--on-zone), transparent 28%); }
+.hero.done .hm-head { color: var(--muted); }
+.hm-row { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 14px; border-radius: 14px; background: var(--sheet); color: var(--ink); box-shadow: 0 1px 2px var(--shadow); }
+.hero.done .hm-row { background: var(--sheet2); box-shadow: none; }
+.hm-dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--c); }
+.hm-row.plain .hm-dot { background: transparent; box-shadow: inset 0 0 0 2px var(--muted); }
+.hm-text { flex: 1 1 auto; min-width: 0; }
+.hm-name { font-weight: 700; font-size: 15px; line-height: 1.2; }
+.hm-meta { font-size: 13px; color: var(--muted); }
+.hm-done { font-size: 13.5px; font-weight: 700; white-space: nowrap; }
+.hm-done .ck { color: var(--good); font-weight: 900; }
+.hm-start, .hm-see { flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: 14px; }
+.hm-start .play-ico { width: 11px; height: 12px; fill: currentColor; }
+.hm-start.focus, .hm-see.focus { outline: 2px solid var(--ink); outline-offset: 3px; }
 .stat .v .none { color: var(--muted); }
 .hero-btns { flex: 0 0 280px; display: flex; flex-direction: column; gap: 10px; }
 .hero-btns button { display: inline-flex; align-items: center; justify-content: center; gap: 12px; font-weight: 750; letter-spacing: -0.01em; }
@@ -1140,6 +1157,9 @@ html:has(#home.active) #log-body { background: var(--sheet); border-radius: 14px
 .d-meta .n { font-size: 16px; color: var(--ink); }
 .d-done { font-size: 13px; color: var(--good); font-weight: 650; }
 .d-missed { font-size: 13px; color: var(--muted); }
+/* a day with several sessions: each entry stacked, a ridden one faded; the day's state under them */
+.d-entry + .d-entry { margin-top: 4px; }
+.d-entry.ridden { opacity: .55; }
 .week-head button { border: none; background: var(--sheet2); }
 .week-head button:disabled { cursor: default; color: var(--faint); background: transparent; }
 /* plan source notice (public copy / coach plan failed to load) */
@@ -1194,6 +1214,8 @@ a[data-open-settings] { color: var(--ink); font-weight: 650; text-decoration: un
 /* name with duration / TSS under it (the narrow detail column made the meta wrap to a right-aligned line of its own) */
 .cal-wo .wo-top { display: block; }
 .cal-wo .wo-top .wo-meta { width: auto; text-align: left; margin-top: 2px; color: var(--muted); }
+/* a day with several sessions: each ride its own block, a rule between them */
+.cal-wo + .cal-wo, .cal-strength + .cal-wo, .cal-wo + .cal-strength { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); }
 
 /* ERG: gears, grade and speed are irrelevant (speed + distance sit in the Elapsed card as #r-trip).
    The three cards are a compact group centered under the interval card: HR | Power | Cadence (Nov 10, Agustín). */
@@ -1622,6 +1644,15 @@ html.setup-on { overflow: hidden; }
   .hero.done .hero-prof { display: none; }
   .hero.done .hero-btns { flex: none; }
   .hero.done .hero-btns button { flex: 1 1 0; height: 48px; padding: 0 12px; }
+  .hero-more { order: 5; margin-top: 14px; }
+  .hm-row { padding: 8px 8px 8px 12px; gap: 10px; }
+  .hm-name { font-size: 14.5px; }
+  .hm-meta, .hm-done { font-size: 12.5px; }
+  .hm-start, .hm-see { min-height: 44px; padding: 0 14px; }
+  .hm-row { flex-wrap: wrap; row-gap: 6px; }
+  .hm-text { flex: 1 1 calc(100% - 22px); }
+  .hm-done { margin-left: 22px; margin-right: auto; }
+  .hm-start { margin-left: 22px; }
   /* overview: the coach card on top, then This week / Form / FTP as one card (one shadow for the joined
      tiles, no seams); the tiles are the desktop's, smaller, and the week has no day letters (too crowded, Agustín) */
   .overview.stats { grid-template-columns: repeat(3, minmax(0, 1fr)); background: transparent; border-radius: 0; margin: 22px 0 18px; box-shadow: none; filter: var(--card-drop); }

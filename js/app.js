@@ -1,5 +1,6 @@
 // @ts-check
 import { Trainer } from './ble/trainer.js';
+import { dayHas, dayTaken } from './planday.js';
 import { HeartRate } from './ble/hr.js';
 import { ZwiftRide } from './ble/zwiftride.js';
 import { SimTrainer, SimHr } from './ble/sim.js';
@@ -382,7 +383,7 @@ async function planToday(id) {
   const gh = syncClient(), day = dkey(new Date());
   if (!gh) return;
   try {
-    app.coachPlan = await gh.updatePlan((p) => { p.days ||= {}; if (!p.days[day]) p.days[day] = id; }, `First-run: ${id} on ${day}`);
+    app.coachPlan = await gh.updatePlan((p) => { p.days ||= {}; if (!dayTaken(p.days[day])) p.days[day] = id; }, `First-run: ${id} on ${day}`);
     ls.set('coachPlan', app.coachPlan);
     applyLibrary();
   } catch (e) { logMsg('coach', `could not put ${id} on today: ${e.message}`); }
@@ -455,7 +456,7 @@ async function flushMine(gh = syncClient()) {
 /** Dates from today on where the plan has this workout. */
 function plannedOn(id) {
   const today = dkey(new Date());
-  return Object.entries(app.plan?.days || {}).filter(([d, x]) => d >= today && x === id).map(([d]) => dayDate(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }));
+  return Object.entries(app.plan?.days || {}).filter(([d, x]) => d >= today && dayHas(x, id)).map(([d]) => dayDate(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }));
 }
 
 function applyLibrary() {

@@ -351,7 +351,7 @@ function holdDone(kind) {
 }
 export function focusables() {
   const list = [];
-  if (app.tab === 'today') list.push(...$$('#today .hero-btns button'));
+  if (app.tab === 'today') list.push(...$$('#today .hero-btns button'), ...$$('#today .hero-more button')); // a day's other sessions (launch session 9)
   if (app.tab === 'workouts') {
     list.push(...$$('#wo-kind button:not(.hidden)'), ...(app.woKind === 'mine' ? [$('#btn-new-wo'), ...$$('#mine-list .wo')] : $$(app.woKind === 'slope' ? '#slope-list .wo' : '#workout-list .wo')));
   }

@@ -16,6 +16,7 @@ import { fmtTime } from './ridepage.js';
 import { LOAD_INFO, infoTip } from './training.js';
 import { profileSvg, woMeta, isSim, workSummary, bindProfileHover } from './profile.js';
 import { $, esc } from './ui.js';
+import { dayEntries, matchDay, doneCounts, isRide, dayTaken } from './planday.js';
 
 // from app.js, set by initToday()
 /** @typedef {import('./types.js').TodayDeps} Deps */
@@ -68,11 +69,10 @@ export function planDone(now, v, days = 28) {
   let done = 0, planned = 0;
   for (let i = days - 1; i >= 0; i--) {
     const d = dayInfo(dkey(addDays(now, -i)), v);
-    if (!d.workout || d.optional) continue;
-    const ok = d.ridden.some((r) => r.workoutId === d.workout.id);
-    if (d.isToday && !ok) continue; // today still open
-    planned++;
-    if (ok) done++;
+    if (d.optional) continue;
+    const c = doneCounts(d.rides, d.isToday); // every planned ride of the day once; today's only once ridden
+    planned += c.planned;
+    done += c.done;
   }
   return { done, planned };
 }
@@ -112,7 +112,7 @@ export function overviewHtml(now, ph, v) {
   const doneSec = ridden.reduce((a, r) => a + (r.durSec || 0), 0);
   // Planned = this week's plan workouts, optional days left out.
   const planned = weekKeys.map((k) => dayInfo(k, v)).filter((d) => d.workout && !d.optional);
-  const planSec = planned.reduce((a, d) => a + totalDuration(d.workout), 0);
+  const planSec = planned.reduce((a, d) => a + d.rides.reduce((s, x) => s + totalDuration(x.workout), 0), 0); // every ride of the day
   const ld = loadNow(t);
   const est = ftpEstimate(real);
   // Premium look tiles (desktop Nov 13; phone too since Nov 13, 10:45 pm): label on top, number, then one small visual per
@@ -121,7 +121,7 @@ export function overviewHtml(now, ph, v) {
   // this week, Monday to Sunday: ring in the planned workout's zone color, filled once ridden; strength / rest = small dot
   const dayDots = weekKeys.map((k, i) => {
     const d = dayInfo(k, v);
-    const st = d.workout ? (d.done ? 'done' : 'plan') : d.done ? 'done' : 'off';
+    const st = d.workout ? (d.finished ? 'done' : 'plan') : d.done ? 'done' : 'off';
     return `<span class="wd ${st}${d.isToday ? ' today' : ''}" style="--c:${d.workout ? workoutColor(d.workout, v) : 'var(--ink)'}"><i></i><em>${'MTWTFSS'[i]}</em></span>`;
   }).join('');
   // form on the same fixed -45..+25 scale as the Training strip; marker in whichever of fitness / fatigue is ahead
@@ -151,22 +151,56 @@ export function workoutColor(w, v) {
   return v.zoneHex(work);
 }
 
-/** What's planned and what was ridden on a given date. */
-/** @param {string} key Day key. @param {TodayView} v */
+/**
+ * What's planned and what was ridden on a given date. A day can hold several entries (launch session 9, js/planday.js):
+ * `workout` is the first planned ride (what one-entry days always had), `rides` every planned ride with the ride that
+ * counts for it (matchDay), `entries` the day as listed. `done` keeps its old meaning (the first ride's own ride, else
+ * any ride that day); `finished` is the day's done state: every planned ride ridden (a single ride: `done`, as before).
+ * @param {string} key Day key. @param {TodayView} v
+ */
 export function dayInfo(key, v) {
-  const entry = v.plan?.days?.[key];
-  const w = entry && v.library.find((x) => x.id === entry);
+  const entries = dayEntries(v.plan?.days?.[key]);
+  const byId = (id) => v.library.find((x) => x.id === id);
   const ridden = (v.rows || []).filter((r) => !r.demo && r.summary.id.slice(0, 10) === key).map((r) => r.summary);
-  const done = w ? ridden.find((r) => r.workoutId === w.id) || ridden[0] : ridden[0];
+  const m = matchDay(entries, ridden, (id) => !!byId(id));
+  const rides = m.matches.map((x) => ({ ...x, workout: byId(x.id) }));
+  const w = rides[0]?.workout;
+  const done = w ? (rides[0].exact ? rides[0].ride : ridden[0]) : ridden[0];
   return {
-    key, workout: w || null, kind: w ? 'ride' : entry || null,
+    key, workout: w || null, kind: w ? 'ride' : entries.find((e) => !isRide(e)) ?? entries[0] ?? null,
     note: v.plan?.notes?.[key] || '', ridden, done, optional: (v.plan?.optional || []).includes(key),
     isToday: key === v.today, isPast: key < v.today,
+    entries, rides, extra: m.extra, finished: rides.length > 1 ? m.done : !!done, multi: entries.length > 1 && rides.length > 0,
   };
+}
+
+/** The ride that counts for entry `i` of a day, with its workout; null for strength, rest or an unknown id. @param {DayInfo} info @param {number} i */
+const rideAt = (info, i) => info.rides.find((x) => x.index === i) || null;
+/** TSS of the day's rides that count for its entries. @param {DayInfo} info */
+const doneTss = (info) => info.rides.reduce((a, x) => a + (x.ride?.tss || 0), 0);
+/** A day with several sessions, past and not finished: "Missed", or how many of its rides were missed. @param {DayInfo} info */
+const missedText = (info) => {
+  const open = info.rides.filter((x) => !x.ride).length;
+  return info.optional ? 'Skipped (optional)' : open === info.rides.length ? 'Missed' : `${open} of ${info.rides.length} missed`;
+};
+
+/** A Next days card for a day with several sessions: every entry, then the day's state. @param {DayInfo} info @param {TodayView} v */
+function multiCardHtml(info, v) {
+  const d = dayDate(info.key);
+  const body = info.entries.map((e, i) => {
+    const x = rideAt(info, i);
+    if (x) return `<div class="d-entry${x.ride ? ' ridden' : ''}" style="--c:${workoutColor(x.workout, v)}"><div class="d-name">${esc(x.workout.name)}</div><div class="d-meta">${woMeta(x.workout)}</div></div>`;
+    return e === 'strength' ? '<div class="d-entry plain"><div class="d-name muted">Strength</div></div>' : '';
+  }).join('');
+  const status = info.finished ? `<div class="d-done">&#10003; Done &middot; ${doneTss(info)} TSS</div>`
+    : info.isPast ? `<div class="d-missed">${missedText(info)}</div>` : info.optional ? '<div class="d-missed">Optional</div>' : '';
+  return `<div class="day multi ${info.isPast ? 'past' : ''} ${info.finished ? 'done' : ''}" data-day="${info.key}" style="--c:${workoutColor(info.workout, v)}" tabindex="0">
+    <div class="d-top"><span class="d-dow">${d.toLocaleDateString([], { weekday: 'short' })} ${d.getDate()}</span></div>${body}${status}</div>`;
 }
 
 /** @param {DayInfo} info @param {TodayView} v */
 export function dayCardHtml(info, v) {
+  if (info.multi) return multiCardHtml(info, v);
   const d = dayDate(info.key);
   const dow = d.toLocaleDateString([], { weekday: 'short' });
   let body, status = '';
@@ -272,7 +306,7 @@ export function heroNums(w, work, v) {
  * @param {import('./types.js').Plan | null | undefined} plan @param {string} today day key
  */
 export function planEmpty(plan, today) {
-  return !Object.entries(plan?.days || {}).some(([k, x]) => k >= today && !!x);
+  return !Object.entries(plan?.days || {}).some(([k, x]) => k >= today && dayTaken(x));
 }
 
 /**
@@ -310,6 +344,75 @@ export function heroOffBody(today, date, v, signedIn, free) {
       </div>${heroCoach(today, v)}`;
 }
 
+/**
+ * Today's hero for a planned ride not ridden yet: name, meta, main set, coach note, Start workout + Free ride, the
+ * profile and the coach's call. `other` = a ride that day that counts for no planned ride (a free ride), shown as a pill.
+ * @param {Workout} w @param {DayInfo} today @param {string} date @param {TodayView} v @param {string} free the Free ride button
+ * @param {RideSummary} [other]
+ */
+export function heroRideBody(w, today, date, v, free, other) {
+  const work = workSummary(w, v.prof.ftp);
+  const status = other
+    ? `<div class="hero-done"><span class="ck">&#10003;</span> ${other.workoutId === w.id ? 'Done' : esc(other.name)} &middot; ${other.tss} TSS<button class="ghost small hero-done-see" data-ride="${esc(other.id)}">See ride</button></div>` : '';
+  const start = `<button class="primary hero-start" id="hero-start">${PLAY_ICO}<span class="hs-label">Start workout</span></button>`;
+  return `<div class="hero-main">
+        <div class="hero-text">
+          <div class="hero-top"><b>Today</b><span>${date}</span></div>
+          <h2 class="hero-name">${esc(w.name)}${w._source === 'coach' ? ' <span class="tag coach">coach</span>' : ''}</h2>
+          <div class="hero-meta">${woMeta(w)}${work ? ` &middot; ${work}` : ''}</div>${heroNums(w, work, v)}
+          ${today.note ? `<p class="hero-desc"><b>Coach:</b> ${esc(today.note)}</p>` : w.description ? `<p class="hero-desc">${esc(w.description)}</p>` : ''}
+          ${status}
+        </div>
+        <div class="hero-btns">${start}${free}</div>
+      </div>
+      <div class="hero-prof prof-hover">${profileSvg(w, v.prof, 1000, 100)}</div>
+      ${heroCoach(today, v)}`;
+}
+
+/**
+ * The rest of a day with several sessions, under the hero (launch session 9): each other ride with its own Start, or
+ * Done and See ride once ridden; strength as a plain line. `skip` = the entry the hero itself shows.
+ * @param {DayInfo} info @param {number} skip @param {TodayView} v
+ */
+export function heroMoreHtml(info, skip, v) {
+  const rows = info.entries.map((e, i) => {
+    if (i === skip) return '';
+    const x = rideAt(info, i);
+    if (!x) return e === 'strength' ? '<div class="hm-row plain"><span class="hm-dot"></span><div class="hm-text"><div class="hm-name">Strength</div><div class="hm-meta">Gym session</div></div></div>' : '';
+    const w = x.workout;
+    const right = x.ride
+      ? `<span class="hm-done"><span class="ck">&#10003;</span> ${x.exact ? 'Done' : esc(x.ride.name)} &middot; ${x.ride.tss} TSS</span><button class="ghost small hm-see" data-ride="${esc(x.ride.id)}">See ride</button>`
+      : `<button class="primary small hm-start" data-entry="${i}">${PLAY_ICO}<span class="hs-label">Start</span></button>`;
+    return `<div class="hm-row${x.ride ? ' ridden' : ''}" style="--c:${workoutColor(w, v)}"><span class="hm-dot"></span><div class="hm-text"><div class="hm-name">${esc(w.name)}</div><div class="hm-meta">${woMeta(w)}</div></div>${right}</div>`;
+  }).join('');
+  return rows ? `<div class="hero-more" aria-label="Also today"><div class="hm-head">Also today</div>${rows}</div>` : '';
+}
+
+/**
+ * Today with several sessions: the first ride not ridden yet is the hero (or, all ridden, the done hero for the first
+ * ride), and every other entry sits under it (heroMoreHtml).
+ * @param {HTMLElement} el @param {string} src @param {DayInfo} today @param {string} date @param {TodayView} v @param {(primary: boolean) => string} free
+ */
+function renderHeroMulti(el, src, today, date, v, free) {
+  const now = today.rides.find((x) => !x.ride);
+  const top = now || today.rides[0];
+  const w = top.workout;
+  const more = heroMoreHtml(today, top.index, v);
+  if (now) {
+    const body = heroRideBody(w, today, date, v, free(false), today.extra[0]) + more;
+    el.innerHTML = `${src}<section class="hero multi${body.includes('hero-nums') ? ' has-nums' : ''}" style="--c:${workoutColor(w, v)}" aria-label="Today">${body}</section>`;
+    const s = $('#hero-start');
+    s.onclick = () => startWorkout(w, 1, s);
+  } else {
+    el.innerHTML = `${src}<section class="hero done multi" style="--c:${workoutColor(w, v)}" aria-label="Today, done">${heroDoneBody(w, top.ride, date, v)}${more}</section>`;
+    $('#hero-see').onclick = () => openRide(top.ride.id);
+  }
+  $('#btn-free').onclick = (e) => startFree(/** @type {HTMLElement} */ (e.currentTarget));
+  el.querySelectorAll('.hero-done-see, .hm-see').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => openRide(b.dataset.ride)));
+  el.querySelectorAll('.hm-start').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => startWorkout(rideAt(today, +b.dataset.entry).workout, 1, b)));
+  if (now || top.exact) bindProfileHover(el.querySelector('.hero-prof'), w, v.prof);
+}
+
 export function renderHero() {
   const el = $('#today');
   const v = view();
@@ -321,7 +424,7 @@ export function renderHero() {
     : !app.plan ? ''
     : app.coachError ? `<p class="plan-src">Couldn't load the coach plan (${esc(app.coachError.slice(0, 80))}). Showing the last saved copy. Check sync in <a href="#" data-open-settings="sync">Settings</a>.</p>` : '';
   const free = (primary) => `<button class="${primary ? 'primary' : 'ghost'} hero-free" id="btn-free"><span class="hs-label">${primary ? 'Start free ride' : 'Free ride'}</span>${BIKE_ICO}</button>`;
-  let body;
+  if (today.multi) { renderHeroMulti(el, src, today, date, v, free); return; }
   // Done = the planned workout, or another structured workout in its place (e.g. a Zone 2 swap).
   // A free ride alone leaves today's workout open.
   const doneRide = w && (today.ridden.find((r) => r.workoutId === w.id) || today.ridden.find((r) => r.workoutId));
@@ -333,24 +436,7 @@ export function renderHero() {
     if (doneRide.workoutId === w.id) bindProfileHover(el.querySelector('.hero-prof'), w, v.prof);
     return;
   }
-  if (w) {
-    const work = workSummary(w, v.prof.ftp);
-    const status = today.done
-      ? `<div class="hero-done"><span class="ck">&#10003;</span> ${today.done.workoutId === w.id ? 'Done' : esc(today.done.name)} &middot; ${today.done.tss} TSS<button class="ghost small hero-done-see" data-ride="${esc(today.done.id)}">See ride</button></div>` : '';
-    const start = `<button class="primary hero-start" id="hero-start">${PLAY_ICO}<span class="hs-label">Start workout</span></button>`;
-    body = `<div class="hero-main">
-        <div class="hero-text">
-          <div class="hero-top"><b>Today</b><span>${date}</span></div>
-          <h2 class="hero-name">${esc(w.name)}${w._source === 'coach' ? ' <span class="tag coach">coach</span>' : ''}</h2>
-          <div class="hero-meta">${woMeta(w)}${work ? ` &middot; ${work}` : ''}</div>${heroNums(w, work, v)}
-          ${today.note ? `<p class="hero-desc"><b>Coach:</b> ${esc(today.note)}</p>` : w.description ? `<p class="hero-desc">${esc(w.description)}</p>` : ''}
-          ${status}
-        </div>
-        <div class="hero-btns">${start}${free(false)}</div>
-      </div>
-      <div class="hero-prof prof-hover">${profileSvg(w, v.prof, 1000, 100)}</div>
-      ${heroCoach(today, v)}`;
-  } else body = heroOffBody(today, date, v, !!syncClient(), free(true));
+  const body = w ? heroRideBody(w, today, date, v, free(false), today.done) : heroOffBody(today, date, v, !!syncClient(), free(true));
   el.innerHTML = `${src}<section class="hero ${w ? '' : 'nowo'}${body.includes('hero-nums') ? ' has-nums' : ''}" style="--c:${w ? workoutColor(w, v) : 'transparent'}" aria-label="Today">${body}</section>`;
   $('#btn-free').onclick = (e) => startFree(/** @type {HTMLElement} */ (e.currentTarget));
   el.querySelectorAll('.hero-done-see').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => openRide(b.dataset.ride)));
@@ -411,7 +497,27 @@ export function renderCalendar() {
   $('#cal-detail').style.setProperty('--c', info.workout ? workoutColor(info.workout, v) : 'transparent'); // phone: soft glow in the day's color
   $('#cal-detail').querySelectorAll('[data-ride]').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => openRide(b.dataset.ride)));
   $('#cal-detail').querySelectorAll('[data-startday]').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => startWorkout(info.workout)));
-  if (info.workout) bindProfileHover($('#cal-detail .cal-prof'), info.workout, v.prof);
+  if (info.multi) {
+    // several sessions: each ride's own Start and profile, by its place in the day
+    $('#cal-detail').querySelectorAll('[data-startentry]').forEach((/** @type {HTMLElement} */ b) => (b.onclick = () => startWorkout(rideAt(info, +b.dataset.startentry).workout)));
+    $('#cal-detail').querySelectorAll('.cal-prof[data-entry]').forEach((/** @type {HTMLElement} */ p) => bindProfileHover(p, rideAt(info, +p.dataset.entry).workout, v.prof));
+  } else if (info.workout) bindProfileHover($('#cal-detail .cal-prof'), info.workout, v.prof);
+}
+
+/** A month grid cell for a day with several sessions: a chip per entry, then the day's state.
+ *  @param {DayInfo} info @param {Date} d @param {number} m the month shown (1-12) @param {string} sel @param {TodayView} v */
+function calCellMulti(info, d, m, sel, v) {
+  const chips = info.entries.map((e, i) => {
+    const x = rideAt(info, i);
+    if (x) return `<div class="cal-chip" style="--c:${workoutColor(x.workout, v)}">${esc(x.workout.name)}<span>${Math.round(totalDuration(x.workout) / 60)}'</span></div>`;
+    return e === 'strength' ? '<div class="cal-chip ghost">Strength</div>' : '';
+  }).join('');
+  const done = info.finished ? `<div class="cal-done">&#10003; ${doneTss(info)} TSS</div>`
+    : info.isPast ? `<div class="cal-missed">${missedText(info).toLowerCase()}</div>`
+      : info.rides.some((x) => x.ride) ? `<div class="cal-done">&#10003; ${info.rides.filter((x) => x.ride).length} of ${info.rides.length}</div>`
+        : info.optional ? '<div class="cal-missed">optional</div>' : '';
+  return `<div class="cal-cell ${d.getMonth() !== m - 1 ? 'other' : ''} ${info.isToday ? 'today' : ''} ${info.key === sel ? 'sel' : ''}" data-day="${info.key}">
+        <div class="cal-num">${d.getDate()}</div>${chips}${done}</div>`;
 }
 
 /** The month grid (Monday first, up to six weeks) for `ym` = "YYYY-MM", with the day `sel` selected. */
@@ -429,7 +535,8 @@ export function calGridHtml(ym, sel, v) {
   return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div class="cal-dow">${d}</div>`).join('') +
     cells.map((d) => {
       const info = dayInfo(dkey(d), v);
-      const chip = info.workout ? `<div class="cal-chip" style="--c:${workoutColor(info.workout, v)}">${esc(info.workout.name)}<span>${Math.round(totalDuration(info.workout) / 60)}'</span></div>`
+      if (info.multi) return calCellMulti(info, d, m, sel, v);
+      const chip = info.workout ?`<div class="cal-chip" style="--c:${workoutColor(info.workout, v)}">${esc(info.workout.name)}<span>${Math.round(totalDuration(info.workout) / 60)}'</span></div>`
         : info.kind === 'strength' ? '<div class="cal-chip ghost">Strength</div>' : info.kind === 'rest' ? '<div class="cal-chip ghost">Rest</div>' : '';
       const done = info.done ? `<div class="cal-done">&#10003; ${info.done.tss} TSS</div>` : info.workout && info.isPast ? `<div class="cal-missed">${info.optional ? 'optional' : 'missed'}</div>` : info.optional ? '<div class="cal-missed">optional</div>' : '';
       return `<div class="cal-cell ${d.getMonth() !== m - 1 ? 'other' : ''} ${info.isToday ? 'today' : ''} ${info.key === sel ? 'sel' : ''}" data-day="${info.key}">
@@ -443,6 +550,7 @@ export function calGridHtml(ym, sel, v) {
 export function calDayHtml(sel, v) {
   const info = dayInfo(sel, v);
   const date = dayDate(sel).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  if (info.multi) return `<h3>${date}</h3>${calMultiHtml(info, v)}`;
   let html = `<h3>${date}</h3>`;
   // The planned workout already ridden: lead with the result, not the plan (no Start, no pre-ride coach note).
   const doneRide = info.workout && info.ridden.find((r) => r.workoutId === info.workout.id);
@@ -463,11 +571,48 @@ export function calDayHtml(sel, v) {
       <button class="${info.isPast ? 'ghost' : 'primary'} small" data-startday="${sel}">${info.isToday ? 'Start' : 'Ride it now'}</button></div>`;
   } else html += `<p class="muted">${info.kind === 'strength' ? 'Strength day: no ride planned.' : info.kind === 'rest' ? 'Rest day.' : 'Nothing planned.'}</p>`;
   html += coachDecision(sel, v);
-  for (const r of info.ridden.filter((x) => x !== doneRide)) {
-    html += `<div class="cal-ride">&#10003; <b>${esc(r.name)}</b> &middot; ${fmtTime(r.durSec)}${r.np != null ? ` &middot; NP ${r.np} W` : ''} &middot; TSS ${r.tss}${r.tssFrom === 'hr' ? ' (from HR)' : ''}${r.avgHr ? ` &middot; HR ${r.avgHr}` : ''}${r.compliance ? ` &middot; intervals ${r.compliance.avg}% (min ${r.compliance.min}%)` : ''}<button class="ghost small cal-see" data-ride="${esc(r.id)}">${SEE_ICO}See ride</button></div>`;
-  }
+  for (const r of info.ridden.filter((x) => x !== doneRide)) html += calRideLine(r);
   return html;
 }
+
+/** One planned ride of a day in the day detail: its result once ridden as planned, else the plan with its own Start
+ *  (`data-startentry`, the entry's place in the day). @param {DayInfo} info @param {ReturnType<typeof rideAt> & {}} x @param {TodayView} v */
+function calEntryHtml(info, x, v) {
+  const w = x.workout;
+  if (x.exact) {
+    const r = x.ride;
+    const at = r.start ? new Date(r.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    const sub = [complianceLine(r.compliance), at && `Ridden at ${at}.`].filter(Boolean).join(' ');
+    return `<div class="cal-wo cal-done-wo" style="--c:${workoutColor(w, v)}">
+      <div class="cal-done-head">${DONE_ICO}<div><div class="cal-done-name"><span class="ok">Done.</span> ${esc(w.name)}</div>${sub ? `<div class="cal-done-sub">${sub}</div>` : ''}</div></div>
+      <div class="hero-stats cal-stats">${rideStatsHtml(w, r, v)}</div>
+      <div class="cal-prof prof-hover" data-entry="${x.index}">${profileSvg(w, v.prof, 600, 60)}</div>
+      <button class="primary small cal-see-main" data-ride="${esc(r.id)}">${SEE_ICO}See ride</button></div>`;
+  }
+  return `<div class="cal-wo" style="--c:${workoutColor(w, v)}"><div class="wo-top"><div class="wo-name">${esc(w.name)}</div><div class="wo-meta">${woMeta(w)}</div></div><div class="cal-prof prof-hover" data-entry="${x.index}">${profileSvg(w, v.prof, 600, 60)}</div>
+      <p class="muted">${esc(w.description)}</p>
+      ${info.isPast ? `<p class="cal-missed-line">${info.optional ? 'Skipped (optional).' : x.ride ? `Ridden as ${esc(x.ride.name)}.` : 'Missed.'}</p>` : ''}
+      <button class="${info.isPast ? 'ghost' : 'primary'} small" data-startentry="${x.index}">${info.isToday ? 'Start' : 'Ride it now'}</button></div>`;
+}
+
+/** The day detail of a day with several sessions: the coach note, every entry in order (each ride with its own button,
+ *  strength as a plain line), the coach's call, then rides that day that count for no entry. @param {DayInfo} info @param {TodayView} v */
+function calMultiHtml(info, v) {
+  const open = info.rides.some((x) => !x.exact);
+  let html = info.note && !info.isPast && open ? `<p class="cal-note"><b>Coach:</b> ${esc(info.note)}</p>` : '';
+  info.entries.forEach((e, i) => {
+    const x = rideAt(info, i);
+    if (x) html += calEntryHtml(info, x, v);
+    else if (e === 'strength') html += '<p class="muted cal-strength">Strength session.</p>';
+  });
+  html += coachDecision(info.key, v);
+  const counted = new Set(info.rides.filter((x) => x.exact).map((x) => x.ride));
+  for (const r of info.ridden.filter((x) => !counted.has(x))) html += calRideLine(r);
+  return html;
+}
+
+/** Another ride on the day, one line with See ride. @param {RideSummary} r */
+const calRideLine = (r) => `<div class="cal-ride">&#10003; <b>${esc(r.name)}</b> &middot; ${fmtTime(r.durSec)}${r.np != null ? ` &middot; NP ${r.np} W` : ''} &middot; TSS ${r.tss}${r.tssFrom === 'hr' ? ' (from HR)' : ''}${r.avgHr ? ` &middot; HR ${r.avgHr}` : ''}${r.compliance ? ` &middot; intervals ${r.compliance.avg}% (min ${r.compliance.min}%)` : ''}<button class="ghost small cal-see" data-ride="${esc(r.id)}">${SEE_ICO}See ride</button></div>`;
 
 // ------------------------------------------------------------------ the daily coach's call
 export const DECISION_LABEL = { kept: 'Ride as planned', scaled: 'Adjusted', swapped: 'Swapped', moved: 'Moved', rest: 'Rest instead' };

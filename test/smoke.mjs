@@ -757,6 +757,119 @@ async function todayRun(viewport, label) {
   await ctx.close();
 }
 
+// ---- a day with several sessions (launch session 9): a ride plus strength, a double day. Today's hero shows the first
+// open ride with the others under it (each ride its own Start, strength a plain line); Next days, the month grid and
+// the day detail show every entry; a day is done once every planned ride is ridden. Its own plan, so the one-entry
+// checks above stay as they were.
+const MULTI = {
+  name: 'Smoke double days', ftp: 200,
+  days: {
+    '2026-11-16': ['z2-60', 'strength'], '2026-11-17': ['vo2-30-15', 'z2-45'], '2026-11-18': ['strength', 'z2-45'],
+    '2026-11-19': ['z2-45', 'sweetspot-3x12'], '2026-11-20': 'strength', '2026-11-21': 'z2-60',
+  },
+  notes: { '2026-11-17': 'Smoke: VO2 in the morning, spin at night.' },
+};
+const MULTI_RIDES = { vo2: rideAt(17, 7, 0, { name: 'VO2max 30/15 x 3 sets', workoutId: 'vo2-30-15', tags: ['vo2'], durSec: 3300, np: 210, tss: 72, compliance: { avg: 97, min: 93, reps: 30 } }),
+  z2: rideAt(17, 18, 0, { name: 'Zone 2, 45 min', workoutId: 'z2-45', tags: ['z2'], durSec: 2700, np: 150, tss: 31 }) };
+
+async function multiDayRun(viewport, label) {
+  const phone = label === 'phone';
+  const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
+  await ctx.route((url) => !url.href.startsWith(base), (r) => r.fulfill({ status: 404, body: '' }));
+  await ctx.route((url) => url.pathname.endsWith('/plans/current.json'), (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MULTI) }));
+  const gh = { 'coach/plan.json': MULTI };
+  await mockApi(ctx, gh);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`multi ${label}: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`multi ${label} console: ${m.text()}`); });
+  const fail = (what) => { throw new Error(`several sessions (${label}): ${what}`); };
+  const at = async (when) => {
+    await page.clock.setFixedTime(when);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => {
+      const st = JSON.parse(localStorage.getItem('rodillo.settings') || '{}'), pend = JSON.parse(localStorage.getItem('rodillo.settingsPending') || '{}');
+      return st.timeZone && !('timeZone' in pend);
+    }, null, { timeout: 5000 }).catch(() => fail('the time zone write never settled'));
+    await page.waitForFunction(() => document.querySelector('#today .hero') && document.querySelectorAll('#week-strip .day').length, null, { timeout: 5000 });
+  };
+  const seed = (rides) => { gh['index.json'] = { rides }; return page.evaluate((r) => localStorage.setItem('rodillo.remoteIndex', JSON.stringify(r)), rides); };
+  const heroNow = () => page.evaluate(() => {
+    const h = document.querySelector('#today .hero'), t = (el) => el?.textContent.replace(/\s+/g, ' ').trim();
+    const shown = (el) => !!el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).display !== 'none';
+    return {
+      cls: h.className, name: t(h.querySelector('.hero-name')), start: !!h.querySelector('#hero-start'), more: shown(h.querySelector('.hero-more')),
+      rows: [...h.querySelectorAll('.hm-row')].map((r) => [r.className.replace('hm-row', '').trim(), t(r.querySelector('.hm-name')), !!r.querySelector('.hm-start'), t(r.querySelector('.hm-done')) || '', !!r.querySelector('.hm-see')]),
+      btnH: [...h.querySelectorAll('.hm-start, .hm-see')].map((b) => Math.round(b.getBoundingClientRect().height)),
+    };
+  });
+  await page.clock.setFixedTime(new Date(2026, 10, 18, 9, 0));
+  await page.goto(base, { waitUntil: 'load' });
+  await page.evaluate((a) => localStorage.setItem('rodillo.account', a), ACCOUNT);
+  await seed([MULTI_RIDES.vo2]);
+
+  // ---- Wed Nov 18: a ride plus strength. The ride is the hero with its Start; strength a plain line under it
+  await at(new Date(2026, 10, 18, 9, 0));
+  let h = await heroNow();
+  if (/nowo|done/.test(h.cls) || h.name !== W('z2-45').name || !h.start || !h.more) fail(`ride + strength hero ${JSON.stringify(h)}`);
+  if (JSON.stringify(h.rows) !== JSON.stringify([['plain', 'Strength', false, '', false]])) fail(`ride + strength rows ${JSON.stringify(h.rows)}`);
+  // Next days: tomorrow's double day shows both rides; Friday's one-entry strength day is the plain card
+  const strip = await page.$$eval('#week-strip .day', (ds) => ds.slice(0, 3).map((d) => [d.dataset.day, d.classList.contains('multi'), [...d.querySelectorAll('.d-name')].map((x) => x.textContent)]));
+  const want = [['2026-11-19', true, [W('z2-45').name, W('sweetspot-3x12').name]], ['2026-11-20', false, ['Strength']], ['2026-11-21', false, [W('z2-60').name]]];
+  if (JSON.stringify(strip) !== JSON.stringify(want)) fail(`Next days ${JSON.stringify(strip)}`);
+  // the week's planned time counts every ride of a day
+  const planSec = ['vo2-30-15', 'z2-45', 'z2-45', 'z2-45', 'sweetspot-3x12', 'z2-60', 'z2-60'].reduce((a, id) => a + totalDuration(W(id)), 0);
+  const week = await page.evaluate(() => [...document.querySelectorAll('#overview .stat.ov2')].find((t) => t.querySelector('.ol').textContent === 'This week').querySelector('.v').textContent.replace(/\s+/g, ' ').trim());
+  if (!week.endsWith(`/ ${fmtHours(planSec)}`)) fail(`this week "${week}", planned ${fmtHours(planSec)}`);
+  ok(`${label}: Today with a ride plus strength: the ride up front with its Start, strength under it; Next days shows both rides of a double day`);
+
+  // ---- Calendar: a chip per entry, the day's state, and the double day's detail with a Start per ride
+  await page.click('#tabs button[data-tab="calendar"]');
+  await page.waitForSelector('#cal-grid .cal-cell[data-day="2026-11-19"]', { timeout: 3000 });
+  const cells = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#cal-grid .cal-cell')].map((c) => [c.dataset.day, [[...c.querySelectorAll('.cal-chip')].map((x) => x.firstChild.textContent), (c.querySelector('.cal-done, .cal-missed')?.textContent || '').trim()]])));
+  const wantCells = { '2026-11-16': [[W('z2-60').name, 'Strength'], 'missed'], '2026-11-17': [[W('vo2-30-15').name, W('z2-45').name], '1 of 2 missed'], '2026-11-18': [['Strength', W('z2-45').name], ''], '2026-11-19': [[W('z2-45').name, W('sweetspot-3x12').name], ''], '2026-11-20': [['Strength'], ''] };
+  for (const [k, v] of Object.entries(wantCells)) if (JSON.stringify(cells[k]) !== JSON.stringify(v)) fail(`cell ${k} ${JSON.stringify(cells[k])}, expected ${JSON.stringify(v)}`);
+  await page.click('.cal-cell[data-day="2026-11-19"]');
+  await page.waitForFunction(() => /^Thursday, November 19/.test(document.querySelector('#cal-detail h3')?.textContent || ''), null, { timeout: 3000 });
+  const det = await page.evaluate(() => ({ starts: [...document.querySelectorAll('#cal-detail [data-startentry]')].map((b) => [b.dataset.startentry, b.textContent.trim()]), names: [...document.querySelectorAll('#cal-detail .wo-name')].map((x) => x.textContent), profs: document.querySelectorAll('#cal-detail .cal-prof[data-entry] svg [data-i]').length }));
+  if (JSON.stringify(det.starts) !== JSON.stringify([['0', 'Ride it now'], ['1', 'Ride it now']]) || det.names.join() !== [W('z2-45').name, W('sweetspot-3x12').name].join()) fail(`double day detail ${JSON.stringify(det)}`);
+  if (det.profs !== flatten(W('z2-45')).length + flatten(W('sweetspot-3x12')).length) fail(`double day profiles have ${det.profs} intervals`);
+  // the second ride's profile reads out too (bound by its place in the day)
+  const ftp = (await lsGet(page, 'settings')).ftp, ssw = W('sweetspot-3x12'), ssSegs = flatten(ssw, ftp);
+  await checkReadout(page, '#cal-detail .cal-prof[data-entry="1"]', ssw, ssSegs.findIndex((g) => g.rep), ftp, phone, fail, 'double day second ride');
+  ok(`${label}: Calendar with several sessions: a chip per entry, "1 of 2 missed", the double day's detail with a Start and a profile readout per ride`);
+
+  // ---- Tue Nov 17, morning: the VO2 ridden, the evening spin still open: the spin is the hero, the VO2 done under it
+  await page.click('#tabs button[data-tab="today"]');
+  await at(new Date(2026, 10, 17, 9, 0));
+  h = await heroNow();
+  if (/done/.test(h.cls) || h.name !== W('z2-45').name || !h.start) fail(`open second ride hero ${JSON.stringify(h)}`);
+  if (JSON.stringify(h.rows) !== JSON.stringify([['ridden', W('vo2-30-15').name, false, '✓ Done · 72 TSS', true]])) fail(`open second ride rows ${JSON.stringify(h.rows)}`);
+  if (phone && h.btnH.some((x) => x < 44)) fail(`phone buttons under the hero are ${h.btnH} px high`);
+  await page.click('#today .hm-see');
+  await page.waitForFunction(() => document.querySelector('#ridepage.active'), null, { timeout: 3000 });
+  await page.click('#rd [data-rd="back"]');
+  await page.waitForSelector('#home.active', { timeout: 3000 });
+  // ---- evening: both ridden: the done hero for the first ride, the spin done under it, the week's dot filled
+  await seed([MULTI_RIDES.z2, MULTI_RIDES.vo2]);
+  await at(new Date(2026, 10, 17, 20, 0));
+  h = await heroNow();
+  if (!/done/.test(h.cls) || h.name !== `Done. ${W('vo2-30-15').name}` || h.start) fail(`both ridden hero ${JSON.stringify(h)}`);
+  if (JSON.stringify(h.rows) !== JSON.stringify([['ridden', W('z2-45').name, false, '✓ Done · 31 TSS', true]])) fail(`both ridden rows ${JSON.stringify(h.rows)}`);
+  const dots = await page.$$eval('#overview .ov-week .wd', (ds) => ds.map((d) => d.className.replace('wd ', '')));
+  if (dots[1] !== 'done today') fail(`Tuesday's dot "${dots[1]}" once both rides are ridden`);
+  ok(`${label}: Today with two rides: the open one up front and the done one under it (See ride and back), then done once both are ridden`);
+
+  // ---- Wed Nov 19 is a double day: the second ride's own Start starts that workout
+  await at(new Date(2026, 10, 19, 9, 0));
+  h = await heroNow();
+  if (h.name !== W('z2-45').name || JSON.stringify(h.rows) !== JSON.stringify([['', W('sweetspot-3x12').name, true, '', false]])) fail(`double day hero ${JSON.stringify(h)}`);
+  await page.click('#btn-devices'); await page.click('#btn-demo'); await page.keyboard.press('Escape');
+  await page.click('#today .hm-start');
+  await page.waitForFunction(() => document.querySelector('#ride.active') && window.rodillo.session?.workout?.id === 'sweetspot-3x12', null, { timeout: 8000 }).catch(() => fail('the second ride\'s Start did not start it'));
+  ok(`${label}: a double day's second ride starts from its own Start under the hero`);
+  await ctx.close();
+}
+
 // ---- controller and keyboard: action(), the button map, hold to confirm, the keyboard listener (js/app.js)
 // A fake Zwift Ride in the page: Web Bluetooth hands out two hoods (left 0x08, right 0x07) whose button service sends
 // real RideKeyPadStatus bytes, so a press goes through js/ble/zwiftride.js and onButton() like on the bike.
@@ -2742,6 +2855,7 @@ try {
   if (only === 'twoDevices') await twoDevicesRun();
   else if (only === 'newRider') { await newRiderRun(); await signInPageRun({ width: 1280, height: 800 }, 'desktop'); await signInPageRun({ width: 390, height: 844 }, 'phone'); }
   else if (only === 'account') { await accountRun({ width: 1280, height: 800 }, 'desktop'); await accountRun({ width: 390, height: 844 }, 'phone'); }
+  else if (only === 'multiDay') { await multiDayRun({ width: 1280, height: 800 }, 'desktop'); await multiDayRun({ width: 390, height: 844 }, 'phone'); }
   else if (only === 'dataImport') { await dataImportRun({ width: 1280, height: 800 }, 'desktop'); await dataImportRun({ width: 390, height: 844 }, 'phone'); }
   else {
     await run({ width: 1280, height: 800 }, 'desktop');
@@ -2758,6 +2872,8 @@ try {
     await dataImportRun({ width: 390, height: 844 }, 'phone');
     await todayRun({ width: 1280, height: 800 }, 'desktop');
     await todayRun({ width: 390, height: 844 }, 'phone');
+    await multiDayRun({ width: 1280, height: 800 }, 'desktop');
+    await multiDayRun({ width: 390, height: 844 }, 'phone');
     await controlsRun({ width: 1280, height: 800 }, 'desktop');
     await controlsRun({ width: 390, height: 844 }, 'phone');
     await rideRun();

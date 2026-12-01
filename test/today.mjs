@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   dayInfo, workoutColor, dayCardHtml, rideStatsHtml, complianceLine, heroDoneBody, heroNums, heroCoach, coachCardHtml,
   coachDecision, DECISION_LABEL, planDone, fmtHours, BIKE_ICO, overviewHtml, calGridHtml, calDayHtml, planEmpty, heroOffBody,
+  heroRideBody, heroMoreHtml,
 } from '../js/today.js';
 import { woMeta } from '../js/profile.js';
 import { flatten, totalDuration, estimateTSS, mainSet, isTrack } from '../js/engine/workout.js';
@@ -309,5 +310,94 @@ assert.equal(planEmpty({ days: { '2026-11-30': '' } }, '2026-11-18'), true);
   assert.match(doneEmpty, /No plan yet[^]*Free &lt;ride&gt;/, 'a free ride today shows under it');
 }
 ok('No plan yet: an empty plan signed in, Nothing planned otherwise');
+
+// ---- a day with several sessions (launch session 9): a ride plus strength, a double day
+{
+  const mv = {
+    ...v,
+    plan: {
+      days: {
+        '2026-11-16': ['vo2-4x4-108', 'z2-45'], // past: one ridden, one missed
+        '2026-11-17': ['z2-45', 'strength'], // past: ridden
+        '2026-11-18': ['strength', 'z2-45', 'vo2-4x4-108'], // today: the z2 done, the VO2 still open
+        '2026-11-19': ['z2-45', 'z2-45'], // ahead: a double day of the same ride
+        '2026-11-20': ['strength', 'gone-workout'], // the ride is gone from the library: a strength day
+        '2026-11-21': ['strength'], // a one-item list: as a plain strength day
+      },
+      notes: { '2026-11-18': 'Easy spin first.' },
+    },
+    rows: [
+      ride('2026-11-18T1900', { name: 'Free spin', tss: 9 }),
+      ride('2026-11-18T0700', { name: 'Zone 2', workoutId: 'z2-45', tss: 31 }),
+      ride('2026-11-17T1800', { name: 'Zone 2', workoutId: 'z2-45', tss: 30 }),
+      ride('2026-11-16T0700', { name: 'Zone 2', workoutId: 'z2-45', tss: 33 }),
+    ],
+  };
+  const today = dayInfo('2026-11-18', mv);
+  assert.deepEqual(today.entries, ['strength', 'z2-45', 'vo2-4x4-108']);
+  assert.equal(today.workout.id, 'z2-45', 'workout = the first planned ride');
+  assert.deepEqual(today.rides.map((x) => [x.id, x.index, x.ride?.id ?? null, x.exact]), [['z2-45', 1, '2026-11-18T0700', true], ['vo2-4x4-108', 2, null, false]]);
+  assert.deepEqual([today.multi, today.finished, today.kind], [true, false, 'ride']);
+  assert.deepEqual(today.extra.map((x) => x.name), ['Free spin']);
+  assert.deepEqual([dayInfo('2026-11-17', mv).finished, dayInfo('2026-11-16', mv).finished], [true, false]);
+  const gone = dayInfo('2026-11-20', mv);
+  assert.deepEqual([gone.multi, gone.kind, gone.workout], [false, 'strength', null], 'a list whose ride is gone reads as a strength day');
+  assert.deepEqual([dayInfo('2026-11-21', mv).kind, dayInfo('2026-11-21', mv).multi], ['strength', false]);
+  ok('day facts with several sessions: every ride and the ride that counts for it, finished when every ride is ridden');
+
+  // plan done: every planned ride once, today only once ridden, strength never missed
+  assert.deepEqual(planDone(new Date(2026, 10, 18, 9), mv, 3), { done: 3, planned: 4 }, 'Mon 1 of 2, Tue 1 of 1, today the ridden z2 only');
+  ok('plan done counts each planned ride of a day');
+
+  // Next days cards and the month grid: every entry, the day's state
+  const c16 = dayCardHtml(dayInfo('2026-11-16', mv), mv);
+  assert.match(c16, /class="day multi past /);
+  assert.equal(count(c16, /class="d-entry/g), 2);
+  assert.match(c16, /class="d-entry" style="--c:zone[^"]*"><div class="d-name">VO2max 4 x 4 min/);
+  assert.match(c16, /class="d-entry ridden"[^>]*><div class="d-name">Zone 2, 45 min/);
+  assert.match(c16, /<div class="d-missed">1 of 2 missed<\/div>/);
+  const c17 = dayCardHtml(dayInfo('2026-11-17', mv), mv);
+  assert.match(c17, /<div class="d-entry plain"><div class="d-name muted">Strength<\/div><\/div>/);
+  assert.match(c17, /&#10003; Done &middot; 30 TSS/);
+  const c19 = dayCardHtml(dayInfo('2026-11-19', mv), mv);
+  assert.equal(count(c19, /Zone 2, 45 min/g), 2);
+  assert.doesNotMatch(c19, /d-done|d-missed/);
+  assert.match(dayCardHtml(dayInfo('2026-11-21', mv), mv), /class="day nowo/, 'a one-item strength list: the plain strength card');
+  const grid = calGridHtml('2026-11', '2026-11-18', mv);
+  const cell = (k) => grid.match(new RegExp(`<div class="cal-cell[^"]*" data-day="${k}">[^]*?</div>\\s*(?=<div class="cal-cell|$)`))[0];
+  assert.equal(count(cell('2026-11-18'), /class="cal-chip/g), 3);
+  assert.match(cell('2026-11-18'), /<div class="cal-chip ghost">Strength<\/div><div class="cal-chip" style="--c:[^"]+">Zone 2, 45 min<span>45'/);
+  assert.match(cell('2026-11-18'), /<div class="cal-done">&#10003; 1 of 2<\/div>/);
+  assert.match(cell('2026-11-17'), /<div class="cal-done">&#10003; 30 TSS<\/div>/);
+  assert.match(cell('2026-11-16'), /<div class="cal-missed">1 of 2 missed<\/div>/);
+  ok('Next days and the month grid show every entry and the day\'s state');
+
+  // the day detail: every entry in order, each ride its own button; ridden as planned shows the result
+  const det = calDayHtml('2026-11-18', mv);
+  assert.match(det, /<p class="cal-note"><b>Coach:<\/b> Easy spin first\.<\/p>/);
+  assert.ok(det.indexOf('Strength session.') < det.indexOf('Done.</span> Zone 2') && det.indexOf('Done.</span> Zone 2') < det.indexOf('VO2max 4 x 4'), 'in the day\'s order');
+  assert.match(det, /data-startentry="2">Start</);
+  assert.doesNotMatch(det, /data-startentry="1"/, 'the ridden one has no Start');
+  assert.match(det, /class="cal-prof prof-hover" data-entry="1"/);
+  assert.match(det, /cal-ride">&#10003; <b>Free spin<\/b>/, 'a ride that counts for no entry is listed');
+  assert.doesNotMatch(det, /cal-ride">&#10003; <b>Zone 2/);
+  assert.match(calDayHtml('2026-11-16', mv), /Missed\./);
+  assert.match(calDayHtml('2026-11-19', mv), /data-startentry="0">Ride it now<[^]*data-startentry="1">Ride it now</);
+  ok('day detail with several sessions: in order, a Start per open ride, results for ridden ones, other rides listed');
+
+  // Today: the first open ride is the hero, the rest under it
+  const more = heroMoreHtml(today, 2, mv);
+  assert.match(more, /<div class="hero-more" aria-label="Also today"><div class="hm-head">Also today<\/div>/);
+  assert.match(more, /class="hm-row plain"><span class="hm-dot"><\/span><div class="hm-text"><div class="hm-name">Strength/);
+  assert.match(more, /class="hm-row ridden"[^]*Zone 2, 45 min[^]*&#10003;<\/span> Done &middot; 31 TSS<\/span><button class="ghost small hm-see" data-ride="2026-11-18T0700">/);
+  assert.doesNotMatch(more, /VO2max/, 'the hero\'s own entry is not repeated');
+  assert.match(heroMoreHtml(today, 1, mv), /data-entry="2"/, 'an open ride gets its own Start');
+  assert.equal(heroMoreHtml(dayInfo('2026-11-21', mv), 0, mv), '', 'nothing else that day: nothing under the hero');
+  const body = heroRideBody(W('vo2-4x4-108'), today, 'Wed, Nov 18', mv, '<button id="btn-free"></button>', today.extra[0]);
+  assert.match(body, /<h2 class="hero-name">VO2max 4 x 4 min/);
+  assert.match(body, /Coach:<\/b> Easy spin first\./);
+  assert.match(body, /&#10003;<\/span> Free spin &middot; 9 TSS/, 'the free ride as a pill');
+  ok('Today with several sessions: the open ride up front, other entries under it with their own Start');
+}
 
 console.log(`today: ${n} tests passed`);
