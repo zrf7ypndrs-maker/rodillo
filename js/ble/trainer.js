@@ -1,9 +1,11 @@
 // @ts-check
 // Smart trainer over FTMS (Fitness Machine Service), with Cycling Power as a
-// fallback/supplement for power, cadence and wheel data.
+// fallback/supplement for power, cadence and wheel data. Trainers without FTMS (older Tacx: NEO 2T and others)
+// are controlled with Tacx FE-C over BLE instead (js/ble/fec.js).
 
 import { BleDevice, uuid16, logMsg, hex } from './base.js';
 import { ZwiftHubLink, ZP_SERVICES } from './zwifthub.js';
+import { FEC_SERVICE, FEC_RX, FEC_TX, fecCmd, parseFec } from './fec.js';
 
 export const FTMS = uuid16(0x1826);
 export const CPS = uuid16(0x1818);
@@ -86,19 +88,28 @@ export class Trainer extends BleDevice {
     this.crank = new CrankCadence();
     this.hasFtmsCadence = false;
     this.mode = null;
+    /** @type {number | undefined} latest ERG watts or grade, for _restore() */
+    this._target = undefined;
+    this.proto = 'ftms'; // 'ftms', or 'fec' for a Tacx trainer without FTMS (set on connect)
+    this._wr = true;     // control writes with response (FE-C: only when the characteristic offers it)
     this.useZwift = true; // try the Zwift trainer protocol (shifting in the trainer); app.js sets it from settings
     this.zwift = null;    // ZwiftHubLink once the trainer answered the handshake
   }
 
   static requestOptions() {
     return {
-      filters: [{ services: [FTMS] }, { namePrefix: 'KICKR' }],
-      optionalServices: [FTMS, CPS, uuid16(0x180a), uuid16(0x180f), ...ZP_SERVICES, 'a026ee0b-0a7d-4ab3-97fa-f1500f9feb8b'],
+      // Tacx trainers often advertise only their FE-C service and their name, not FTMS: without the last three
+      // filters a NEO 2T never shows in the chooser (Dec 3, a friend's NEO 2T).
+      filters: [{ services: [FTMS] }, { namePrefix: 'KICKR' }, { services: [FEC_SERVICE] }, { namePrefix: 'Tacx' }, { namePrefix: 'NEO' }],
+      optionalServices: [FTMS, CPS, FEC_SERVICE, uuid16(0x180a), uuid16(0x180f), ...ZP_SERVICES, 'a026ee0b-0a7d-4ab3-97fa-f1500f9feb8b'],
     };
   }
 
   async setup() {
-    const ftms = await this.server.getPrimaryService(FTMS);
+    let ftms = null;
+    try { ftms = await this.server.getPrimaryService(FTMS); } catch { /* no FTMS: Tacx FE-C, below */ }
+    if (!ftms) { await this._setupFec(); return; }
+    this.proto = 'ftms'; this._wr = true;
     const ibd = await ftms.getCharacteristic(IBD);
     ibd.addEventListener('characteristicvaluechanged', (e) => this._onIbd(e.target.value));
     await ibd.startNotifications();
@@ -113,16 +124,11 @@ export class Trainer extends BleDevice {
       await st.startNotifications();
     } catch { /* optional */ }
 
-    try {
-      const cps = await this.server.getPrimaryService(CPS);
-      const m = await cps.getCharacteristic(CPM);
-      m.addEventListener('characteristicvaluechanged', (e) => this._onCpm(e.target.value));
-      await m.startNotifications();
-    } catch { logMsg('trainer', 'no cycling power service (fine)'); }
+    await this._setupCps();
 
     await this.write(this.cp, cmd.requestControl());
     await this.write(this.cp, cmd.start());
-    if (this.lastCmd) await this.write(this.cp, this.lastCmd); // restore after reconnect
+    await this._restore();
 
     // Zwift trainer protocol: virtual shifting done by the trainer itself. Falls back to FTMS (shifting in Rodillo)
     // when the trainer has no such service or doesn't answer in 3 s.
@@ -132,6 +138,58 @@ export class Trainer extends BleDevice {
       // zwiftTimeoutMs: only test/ble-mock.mjs sets it (a shorter wait)
       if (await link.start(/** @type {Trainer & { zwiftTimeoutMs?: number }} */ (this).zwiftTimeoutMs || 3000)) this.zwift = link;
     }
+  }
+
+  /** Cycling Power, for cadence when the trainer's own data has none. */
+  async _setupCps() {
+    try {
+      const cps = await this.server.getPrimaryService(CPS);
+      const m = await cps.getCharacteristic(CPM);
+      m.addEventListener('characteristicvaluechanged', (e) => this._onCpm(e.target.value));
+      await m.startNotifications();
+    } catch { logMsg('trainer', 'no cycling power service (fine)'); }
+  }
+
+  /** A trainer without FTMS: Tacx FE-C over BLE for data, ERG and slope. No Zwift protocol (shifting stays in Rodillo). */
+  async _setupFec() {
+    let svc;
+    try { svc = await this.server.getPrimaryService(FEC_SERVICE); } catch {
+      throw new Error(`${this.name} has neither FTMS nor Tacx FE-C, so Rodillo can't set ERG or slope on it.`);
+    }
+    this.proto = 'fec';
+    this.zwift = null;
+    const rx = await svc.getCharacteristic(FEC_RX);
+    rx.addEventListener('characteristicvaluechanged', (e) => this._onFec(e.target.value));
+    await rx.startNotifications();
+    this.cp = await svc.getCharacteristic(FEC_TX);
+    this._wr = this.cp.properties ? !!this.cp.properties.write : true;
+    await this._setupCps();
+    logMsg('trainer', 'no FTMS: using Tacx FE-C');
+    // Wind and drafting off, like FTMS's zeroed cw: the app models drag itself. Kept by the trainer for every grade after.
+    await this.write(this.cp, fecCmd.setWind(0, 0, 1), this._wr);
+    await this._restore();
+  }
+
+  /**
+   * After a (re)connect, send the latest ERG target or grade again, encoded for this trainer's protocol: a target set
+   * before the first connect was made before Rodillo knew whether the trainer speaks FTMS or FE-C.
+   */
+  async _restore() {
+    if (!this.lastCmd || this._target === undefined) return;
+    const fec = this.proto === 'fec';
+    if (this.mode === 'erg') this.lastCmd = fec ? fecCmd.setTargetPower(this._target) : cmd.setTargetPower(this._target);
+    else if (this.mode === 'sim') this.lastCmd = fec ? fecCmd.setTrack(this._target, 0) : cmd.setSim(this._target, 0, 0, 0);
+    await this.write(this.cp, this.lastCmd, this._wr);
+  }
+
+  _onFec(dv) {
+    const r = parseFec(dv);
+    if (!r) return;
+    if (r.status) { if (r.status[1] !== 0) logMsg('trainer', `FE-C command 0x${r.status[0].toString(16)} result ${r.status[1]}`); return; }
+    if (r.cadence !== undefined) this.hasFtmsCadence = true;
+    Object.assign(this.data, r);
+    this.data.t = performance.now();
+    this.emit('data', this.data);
   }
 
   /** True when slope riding goes through the Zwift protocol (the trainer does the gearing). */
@@ -178,7 +236,7 @@ export class Trainer extends BleDevice {
     if (!this.cp || this.state !== 'connected') return;
     if (this._busy) { this._pending = bytes; return; }
     this._busy = true;
-    this.write(this.cp, bytes).catch(() => this._forgetSent()).finally(() => { // write error already logged by write()
+    this.write(this.cp, bytes, this._wr).catch(() => this._forgetSent()).finally(() => { // write error already logged by write()
       this._busy = false;
       if (this._pending) { const p = this._pending; this._pending = null; this._send(p); }
     });
@@ -187,14 +245,14 @@ export class Trainer extends BleDevice {
   setErg(watts) {
     watts = Math.max(0, Math.min(2000, Math.round(watts)));
     if (this.mode === 'erg' && this._lastErg === watts) return;
-    this.mode = 'erg'; this._lastErg = watts;
-    this._send(cmd.setTargetPower(watts));
+    this.mode = 'erg'; this._lastErg = watts; this._target = watts;
+    this._send(this.proto === 'fec' ? fecCmd.setTargetPower(watts) : cmd.setTargetPower(watts));
   }
 
   setGrade(grade) {
     const g = Math.round(grade * 10000) / 10000; // 0.01 % resolution
     if (this.mode === 'sim' && this._lastGrade === g) return;
-    this.mode = 'sim'; this._lastGrade = g;
-    this._send(cmd.setSim(g, 0, 0, 0)); // crr/cw zeroed: the app models them itself
+    this.mode = 'sim'; this._lastGrade = g; this._target = g;
+    this._send(this.proto === 'fec' ? fecCmd.setTrack(g, 0) : cmd.setSim(g, 0, 0, 0)); // crr/cw zeroed: the app models them itself
   }
 }

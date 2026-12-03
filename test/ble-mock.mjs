@@ -4,6 +4,7 @@ import { Trainer } from '../js/ble/trainer.js';
 import { ZwiftRide } from '../js/ble/zwiftride.js';
 import { ZWIFT_INIT } from '../js/ble/zwifthub.js';
 import { HeartRate } from '../js/ble/hr.js';
+import { FEC_SERVICE, FEC_RX, FEC_TX, fecFrame, fecCmd, parseFec } from '../js/ble/fec.js';
 import { uuid16, RETRY_MS, log } from '../js/ble/base.js';
 import { HR_STALE_MS } from '../js/ble/hr.js';
 
@@ -404,5 +405,83 @@ console.log('ok - heart rate');
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(tries, 0);
   console.log('ok - drop clears HR, reconnect never gives up, one loop');
+}
+// ---- Tacx FE-C over BLE: frames (ANT checksum = XOR of every byte before it)
+{
+  const xor = (b) => b.slice(0, -1).reduce((x, y) => x ^ y, 0);
+  const erg = [...fecCmd.setTargetPower(250)];
+  assert.deepEqual(erg.slice(0, 5), [0xa4, 0x09, 0x4f, 0x05, 0x31]);
+  assert.equal(erg[10] | (erg[11] << 8), 1000, '250 W in 0.25 W units');
+  assert.equal(erg[12], xor(erg));
+  assert.equal(erg.length, 13);
+  const up = [...fecCmd.setTrack(0.05)];
+  assert.equal(up[4], 0x33);
+  assert.equal(up[9] | (up[10] << 8), 20500, '5 % = (5 + 200) / 0.01');
+  assert.equal(up[11], 0, 'no rolling resistance: the app models it');
+  const down = [...fecCmd.setTrack(-0.1)];
+  assert.equal(down[9] | (down[10] << 8), 19000);
+  assert.equal(down[12], xor(down));
+  assert.deepEqual([...fecCmd.setWind(0, 0, 1)].slice(4, 12), [0x32, 0xff, 0xff, 0xff, 0xff, 0, 127, 100]);
+  assert.equal([...fecCmd.setTargetPower(-5)][10], 0, 'no negative targets');
+  const dv = (b) => new DataView(new Uint8Array(b).buffer);
+  // page 0x19: cadence 92, power 0x12c = 300 W (low nibble of byte 6; high nibble is trainer status)
+  assert.deepEqual(parseFec(dv(fecFrame([0x19, 7, 92, 0, 0, 0x2c, 0x31, 0x30]))), { cadence: 92, power: 300 });
+  assert.deepEqual(parseFec(dv(fecFrame([0x19, 7, 0xff, 0, 0, 0xff, 0x0f, 0x30]))), {}, 'invalid cadence and power left out');
+  // page 0x10: speed 8.333 m/s = 30 km/h
+  assert.deepEqual(parseFec(dv(fecFrame([0x10, 25, 0, 0, 8333 & 0xff, 8333 >> 8, 0xff, 0x30]))), { speedKmh: 30 });
+  assert.deepEqual(parseFec(dv(fecFrame([0x47, 0x31, 0xff, 0x01, 0, 0, 0, 0]))), { status: [0x31, 0x01] });
+  assert.equal(parseFec(dv(fecFrame([0x50, 0, 0, 0, 0, 0, 0, 0]))), null, 'pages it has no use for');
+  assert.equal(parseFec(dv([0x00, 0x01])), null, 'not a frame');
+  console.log('ok - Tacx FE-C frames and pages');
+}
+
+// ---- Tacx NEO without FTMS: shows in the chooser, connects over FE-C, ERG and slope as FE-C pages
+{
+  const opts = Trainer.requestOptions();
+  assert.ok(opts.filters.some((f) => f.namePrefix === 'Tacx'), 'Tacx name in the chooser');
+  assert.ok(opts.filters.some((f) => f.services?.includes(FEC_SERVICE)), 'FE-C service in the chooser');
+  assert.ok(opts.optionalServices.includes(FEC_SERVICE), 'FE-C service readable after connect');
+  const rx = new FakeChar(FEC_RX);
+  const tx = new FakeChar(FEC_TX);
+  tx.properties = { write: false, writeWithoutResponse: true };
+  const cpm = new FakeChar(uuid16(0x2a63));
+  const t = new Trainer();
+  t.setErg(150); // set before the first connect: sent once connected
+  const lines = await trainerLog(() => t.attach(fakeDevice('Tacx Neo 2T 12345', [
+    new FakeService(FEC_SERVICE, [rx, tx]),
+    new FakeService(uuid16(0x1818), [cpm]),
+  ])));
+  assert.equal(t.state, 'connected');
+  assert.equal(t.proto, 'fec');
+  assert.equal(t.zwift, null);
+  assert.ok(lines.includes('no FTMS: using Tacx FE-C'), lines.join('\n'));
+  assert.deepEqual(tx.writes.map((w) => w[4]), [0x32, 0x31], 'wind off, then the waiting ERG target');
+  rx.fire([...fecFrame([0x19, 1, 88, 0, 0, 0xc8, 0x00, 0x30])]);
+  assert.equal(t.data.power, 200);
+  assert.equal(t.data.cadence, 88);
+  cpm.fire([0x20, 0x00, 0xc8, 0x00, 0x05, 0x00, 0x00, 0x04]); // crank data ignored: the trainer gives cadence
+  assert.equal(t.data.cadence, 88);
+  t.setErg(220);
+  await tick(20);
+  assert.deepEqual([...tx.writes.at(-1)], [...fecCmd.setTargetPower(220)]);
+  t.setGrade(0.04);
+  await tick(20);
+  assert.deepEqual([...tx.writes.at(-1)], [...fecCmd.setTrack(0.04)]);
+  const n = tx.writes.length;
+  t.setGrade(0.04);
+  await tick(20);
+  assert.equal(tx.writes.length, n, 'same grade: nothing sent');
+  const refused = await trainerLog(async () => { rx.fire([...fecFrame([0x47, 0x33, 0xff, 0x02, 0, 0, 0, 0])]); await tick(); });
+  assert.ok(refused.includes('FE-C command 0x33 result 2'), refused.join('\n'));
+  console.log('ok - Tacx NEO over FE-C: chooser, connect, data, ERG and slope');
+}
+
+// ---- a trainer with neither FTMS nor FE-C: a plain error, not a crash
+{
+  const t = new Trainer();
+  await assert.rejects(t.attach(fakeDevice('Tacx Flow', [new FakeService(uuid16(0x1818), [new FakeChar(uuid16(0x2a63))])])),
+    /neither FTMS nor Tacx FE-C/);
+  assert.equal(t.state, 'disconnected');
+  console.log('ok - trainer with no control service: clear error');
 }
 process.exit(0);
